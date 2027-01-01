@@ -992,6 +992,12 @@ function rerankCandidatesWithConstraints(candidates: RecommendationCandidate[]):
     const reranked: RecommendationCandidate[] = [];
     const primaryGenreCounts = new Map<number, number>();
 
+    // Each candidate's highest similarity to anything already picked. Updated once per
+    // pick against the newly selected item only, which gives the same value as
+    // re-scanning every picked item, but in O(n^2) instead of O(n^3). With pools of
+    // ~800 candidates the full re-scan took tens of seconds of blocking CPU.
+    const maxSimilarityToPicked = new Map<RecommendationCandidate, number>();
+
     while (remaining.length > 0) {
         let bestIndex = 0;
         let bestScore = Number.NEGATIVE_INFINITY;
@@ -1007,10 +1013,7 @@ function rerankCandidatesWithConstraints(candidates: RecommendationCandidate[]):
 
             let diversityPenalty = 0;
             if (reranked.length > 0) {
-                const maxSimilarity = reranked.reduce((max, selected) => {
-                    return Math.max(max, computeCandidateSimilarity(candidate, selected));
-                }, 0);
-                diversityPenalty += maxSimilarity * 28;
+                diversityPenalty += (maxSimilarityToPicked.get(candidate) ?? 0) * 28;
             }
 
             const primaryGenre = getPrimaryGenre(candidate.item);
@@ -1035,6 +1038,12 @@ function rerankCandidatesWithConstraints(candidates: RecommendationCandidate[]):
         }
 
         const [selected] = remaining.splice(bestIndex, 1);
+        for (const candidate of remaining) {
+            const similarity = computeCandidateSimilarity(candidate, selected);
+            if (similarity > (maxSimilarityToPicked.get(candidate) ?? 0)) {
+                maxSimilarityToPicked.set(candidate, similarity);
+            }
+        }
         const explainability = selected.item.explainability;
         if (explainability) {
             explainability.score_breakdown.freshness_boost = safeNumber(explainability.score_breakdown.freshness_boost) + bestFreshnessBoost;
@@ -3516,6 +3525,40 @@ async function generateRecommendationPool(
     };
 }
 
+// The cached pool is read on every For You and category request, so it only keeps
+// what those readers and the recommendation cards use. Full TMDB overviews, backdrops,
+// original titles and the per-stage scoring detail made it ~1.2 MB; they are needed
+// only while the pool is being ranked, never after it is cached.
+function compactPoolForCache(pool: RecommendationPool): RecommendationPool {
+    return {
+        ...pool,
+        candidates: pool.candidates.map((candidate) => {
+            const {
+                overview: _overview,
+                backdrop_path: _backdropPath,
+                original_title: _originalTitle,
+                original_name: _originalName,
+                video: _video,
+                explainability,
+                ...item
+            } = candidate.item as TMDBMovie & Record<string, unknown>;
+
+            const compactItem = item as unknown as TMDBMovie;
+            if (explainability) {
+                const {
+                    score_breakdown: _scoreBreakdown,
+                    stage_scores: _stageScores,
+                    retrieval_channels: _retrievalChannels,
+                    ...keptExplainability
+                } = explainability;
+                compactItem.explainability = keptExplainability as RecommendationExplainability;
+            }
+
+            return { ...candidate, item: compactItem };
+        }),
+    };
+}
+
 async function getOrGenerateRecommendationPoolCached(userId: string): Promise<RecommendationPool> {
     return withRecommendationContext(userId, () => {
         // Epoch guard: snapshot the input token when generation starts, then
@@ -3530,7 +3573,7 @@ async function getOrGenerateRecommendationPoolCached(userId: string): Promise<Re
             {},
             async () => {
                 inputTokenAtGenerationStart = await getRecommendationInputToken(userId);
-                return generateRecommendationPool(userId);
+                return compactPoolForCache(await generateRecommendationPool(userId));
             },
             async () => {
                 if (inputTokenAtGenerationStart === null) {
