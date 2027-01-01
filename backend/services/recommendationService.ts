@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getRedditRecommendations, getRedditPrimaryCandidates, type RedditPrimaryCandidate } from './redditService.js';
 import { getImdbRatingsBatch } from './omdbService.js';
+import { WATCHED_COLLECTION_NAME } from '../lib/systemCollections.js';
 
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE_URL = process.env.TMDB_BASE_URL;
@@ -299,7 +300,6 @@ const ADMIN_CURATED_BOOST_ENABLED = true;
 const ADMIN_CURATED_BASE_BOOST = 200;
 const ADMIN_CURATED_GENRE_MATCH_MULTIPLIER = 30;
 
-const WATCHED_COLLECTION_NAME = '__watched__';
 
 /**
  * Fetch Reddit recommendations and create a lookup map by TMDB ID
@@ -2194,7 +2194,7 @@ async function getRecommendationInputToken(userId: string): Promise<string> {
         FROM collection_movies cm
         JOIN collections c ON cm.collection_id = c.id
         WHERE c.owner_id = ${userId}
-          AND c.is_system = true
+          AND (c.is_system = true OR c.is_watchlist = true)
     `;
     const itemIds = (itemRows as { movie_id: string }[]).map((row) => row.movie_id);
 
@@ -2283,6 +2283,7 @@ async function getUserExcludedMovieIdsSnapshot(
                 AND (
                     c.id::text = ANY(${sourceCollectionIds}::text[])
                     OR c.is_system = true
+                    OR c.is_watchlist = true
                 )
             `;
 
@@ -2301,7 +2302,7 @@ async function getUserSystemExcludedMovieIds(userId: string): Promise<Set<string
         FROM collection_movies cm
         JOIN collections c ON cm.collection_id = c.id
         WHERE c.owner_id = ${userId}
-        AND c.is_system = true
+        AND (c.is_system = true OR c.is_watchlist = true)
     `;
 
     return new Set((result as { movie_id: string }[]).map((row) => row.movie_id));

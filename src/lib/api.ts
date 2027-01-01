@@ -26,6 +26,10 @@ import {
     TasteProfileResponse,
     WatchProvider,
     WatchProvidersResult,
+    CollectionMembershipMap,
+    CollectionMembershipResponse,
+    WatchlistResponse,
+    MarkWatchlistResponse,
 } from './types';
 
 const _dayjs = dayjs();
@@ -360,11 +364,68 @@ export const fetchUserCollectionsApi = async (): Promise<UserCollectionsResponse
     return fetchBackend('/collections');
 };
 
-export type CollectionMembershipMap = Record<string, { hasMedia: boolean; addedByUserId: string | null }>;
+export type { CollectionMembershipMap };
 
-// Which of the user's collections contain the media item (movie id, or "<id>tv").
-export const fetchCollectionMembershipApi = async (mediaId: string): Promise<{ membership: CollectionMembershipMap }> => {
+// Which of the user's collections contain the media item (movie id, or "<id>tv"),
+// plus whether it is in the user's watchlist.
+export const fetchCollectionMembershipApi = async (mediaId: string): Promise<CollectionMembershipResponse> => {
     return fetchBackend(`/collections/membership/${encodeURIComponent(mediaId)}`);
+};
+
+// --- Watchlist API ---
+export const fetchWatchlistApi = async (): Promise<WatchlistResponse> => {
+    return fetchBackend('/collections/watchlist');
+};
+
+export const addToWatchlistApi = async (
+    mediaId: string,
+    meta: { title?: string; posterPath?: string | null; mediaType?: 'movie' | 'tv' } = {}
+): Promise<{ added: boolean; collectionId: string; removedFromWatched?: boolean }> => {
+    return fetchBackend(`/collections/watchlist/items/${encodeURIComponent(mediaId)}`, {
+        method: 'POST',
+        body: JSON.stringify(meta),
+    });
+};
+
+export const removeFromWatchlistApi = async (mediaId: string): Promise<void> => {
+    await fetchBackend(`/collections/watchlist/items/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
+};
+
+// Error thrown by markCollectionAsWatchlistApi when the internal watchlist has
+// items and the caller has not confirmed the merge yet.
+export class WatchlistMergeRequiredError extends Error {
+    readonly status = 409;
+    readonly itemCount: number;
+
+    constructor(itemCount: number) {
+        super('Watchlist merge requires confirmation');
+        this.name = 'WatchlistMergeRequiredError';
+        this.itemCount = itemCount;
+    }
+}
+
+export const isWatchlistMergeRequiredError = (error: unknown): error is WatchlistMergeRequiredError =>
+    error instanceof WatchlistMergeRequiredError;
+
+// Other failures are thrown as fetchBackend errors with `status` and `data`
+// (e.g. 409 { message } when another mark raced this one).
+export const markCollectionAsWatchlistApi = async (collectionId: string, confirmMerge?: boolean): Promise<MarkWatchlistResponse> => {
+    try {
+        return await fetchBackend(`/collections/${collectionId}/watchlist`, {
+            method: 'PUT',
+            body: JSON.stringify(confirmMerge ? { confirmMerge: true } : {}),
+        });
+    } catch (error) {
+        const apiError = error as { status?: number; data?: { requiresMerge?: boolean; itemCount?: number } };
+        if (apiError?.status === 409 && apiError.data?.requiresMerge) {
+            throw new WatchlistMergeRequiredError(apiError.data.itemCount ?? 0);
+        }
+        throw error;
+    }
+};
+
+export const unmarkCollectionAsWatchlistApi = async (collectionId: string): Promise<{ collection: CollectionSummary }> => {
+    return fetchBackend(`/collections/${collectionId}/watchlist`, { method: 'DELETE' });
 };
 
 export const fetchCollectionDetailsApi = async (collectionId: string): Promise<CollectionDetails> => {
@@ -433,6 +494,11 @@ export interface WatchedStatusResponse {
     watchedAt: string | null;
 }
 
+export interface ToggleWatchedResponse extends WatchedStatusResponse {
+    // True when marking watched also removed the title from the user's watchlist
+    removedFromWatchlist?: boolean;
+}
+
 export interface SystemCollectionItem {
     movie_id: string;
     added_at: string;
@@ -461,7 +527,7 @@ export const getWatchedStatusBatchApi = async (mediaIds: string[]): Promise<Watc
     });
 };
 
-export const toggleWatchedStatusApi = async (mediaId: string): Promise<WatchedStatusResponse> => {
+export const toggleWatchedStatusApi = async (mediaId: string): Promise<ToggleWatchedResponse> => {
     return fetchBackend(`/collections/watched/${mediaId}/toggle`, {
         method: 'POST',
     });

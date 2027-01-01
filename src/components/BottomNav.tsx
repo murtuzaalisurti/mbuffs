@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Home, LayoutGrid, Search, List, User, Shield, LogOut, LogIn, type LucideIcon } from 'lucide-react';
+import { Home, LayoutGrid, Search, List, User, Shield, LogOut, LogIn, Bookmark, type LucideIcon } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { haptics } from '@/lib/haptics';
 import { useAuth } from '@/hooks/useAuth';
@@ -157,6 +157,14 @@ export const BottomNav = () => {
                       <User className="h-4 w-4" />
                       <span>Profile</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMenuNavigate('/watchlist')}
+                      className="flex w-full items-center gap-2.5 rounded-md px-3 py-2.5 text-sm hover:bg-accent transition-colors"
+                    >
+                      <Bookmark className="h-4 w-4" />
+                      <span>Watchlist</span>
+                    </button>
                     {user?.role === 'admin' && (
                       <button
                         type="button"
@@ -210,7 +218,7 @@ export const BottomNav = () => {
   );
 };
 
-const PROFILE_TAB_PATHS = ['/profile', '/admin', '/watched', '/not-interested', '/stats'];
+const PROFILE_TAB_PATHS = ['/profile', '/admin', '/watched', '/not-interested', '/watchlist', '/stats'];
 
 function getActiveTabIndex(pathname: string) {
   if (pathname === '/') return 0;

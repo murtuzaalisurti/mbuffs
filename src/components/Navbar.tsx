@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Search, LogOut, UserCircle, List, LogIn, LoaderCircle, LayoutGrid, User, Shield, Forward, Link2, Send } from 'lucide-react';
+import { Search, LogOut, UserCircle, List, LogIn, LoaderCircle, LayoutGrid, User, Shield, Forward, Link2, Send, Bookmark } from 'lucide-react';
 import { LogoIcon } from '@/components/LogoIcon';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -177,6 +177,20 @@ export const Navbar = () => {
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
+            )}
+
+            {/* Watchlist (desktop only — mobile reaches it from the profile menu) */}
+            {isLoggedIn && (
+              <Button
+                asChild
+                variant="ghost"
+                size="icon"
+                className="hidden md:inline-flex h-9 w-9 rounded-full bg-muted/70 backdrop-blur-md border border-border hover:bg-muted"
+              >
+                <Link to="/watchlist" aria-label="Watchlist" title="Watchlist">
+                  <Bookmark className="h-4 w-4 text-muted-foreground" />
+                </Link>
+              </Button>
             )}
 
             {/* Notification bell */}

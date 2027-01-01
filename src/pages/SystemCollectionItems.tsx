@@ -8,7 +8,7 @@ import {
   fetchTvDetailsApi,
   fetchUserPreferencesApi,
   fetchWatchedItemsApi,
-  fetchNotInterestedItemsApi
+  fetchNotInterestedItemsApi,
 } from "@/lib/api";
 import { MovieDetails, UserPreferences } from "@/lib/types";
 import { useAuth } from "@/hooks/useAuth";
@@ -21,6 +21,7 @@ import { StreamingFilter } from "@/components/StreamingFilter";
 import { useStreamingFilter } from "@/hooks/useStreamingFilter";
 import { countTitlesByBrand, matchesStreamingSelection } from "@/lib/streamingProviders";
 
+// The watchlist has its own page (Watchlist.tsx), laid out like a collection
 type SystemCollectionKind = "watched" | "not-interested";
 
 interface SystemCollectionItemsPageProps {
@@ -125,12 +126,23 @@ export function SystemCollectionItemsPage({ kind }: SystemCollectionItemsPagePro
   const streamingFilter = useStreamingFilter();
   const { region: streamingRegion, selection: streamingSelection } = streamingFilter;
 
+  // Movies/TV tabs only help when both kinds are present
+  const hasBothTypes = useMemo(() => {
+    const details = activeEntries.map((entry) => moviesDetailsMap?.[String(entry.movie_id)]).filter(Boolean);
+    const hasMovie = details.some((media) => media && "release_date" in media && media.release_date !== undefined);
+    const hasTv = details.some((media) => media && "first_air_date" in media && media.first_air_date !== undefined);
+    return hasMovie && hasTv;
+  }, [activeEntries, moviesDetailsMap]);
+
+  // A tab picked before one kind ran out would hide everything, so fall back to all
+  const effectiveTypeFilter = hasBothTypes ? mediaTypeFilter : "all";
+
   const mediaTypeFilteredEntries = useMemo(() => {
     return activeEntries.filter((entry) => {
       const media = moviesDetailsMap?.[String(entry.movie_id)];
       if (!media) return false;
 
-      switch (mediaTypeFilter) {
+      switch (effectiveTypeFilter) {
         case "movie":
           return "release_date" in media && media.release_date !== undefined;
         case "tv":
@@ -139,7 +151,7 @@ export function SystemCollectionItemsPage({ kind }: SystemCollectionItemsPagePro
           return true;
       }
     });
-  }, [activeEntries, moviesDetailsMap, mediaTypeFilter]);
+  }, [activeEntries, moviesDetailsMap, effectiveTypeFilter]);
 
   const getRegionProviders = useCallback(
     (entry: (typeof activeEntries)[number]) =>
@@ -203,11 +215,21 @@ export function SystemCollectionItemsPage({ kind }: SystemCollectionItemsPagePro
 
   const isLoading = isLoadingItems || isLoadingMovies;
 
+
+  // With nothing saved there is nothing to filter
+  const hasControls = !isLoading && activeEntries.length > 0;
+
+  const noun = "item";
+  const isFiltered = filteredEntries.length !== activeEntries.length;
+  const countLabel = isFiltered
+    ? `${filteredEntries.length} of ${activeEntries.length} ${noun}s`
+    : `${activeEntries.length} ${noun}${activeEntries.length !== 1 ? "s" : ""}`;
+
   return (
     <>
       <Navbar />
-      <main className="container py-6 md:py-10">
-        <section className="mb-8">
+      <main className="container py-6 sm:py-10 max-w-6xl mx-auto">
+        <section className="mb-6 md:mb-8">
           <Link
             to="/profile?section=marked"
             className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors mb-4"
@@ -216,34 +238,38 @@ export function SystemCollectionItemsPage({ kind }: SystemCollectionItemsPagePro
             Back to Profile
           </Link>
 
-          <div className="flex items-center gap-3 mb-2">
+          <div className="flex items-center gap-3 mb-1">
             {icon}
             <h1 className="page-title">{title}</h1>
           </div>
-          <p className="text-muted-foreground">{description}</p>
+          {/* The empty state says it already, so no "0 items" */}
+          {(isLoading || activeEntries.length > 0) && (
+            <p className="text-muted-foreground">
+              {isLoading ? description : countLabel}
+            </p>
+          )}
         </section>
 
-        <section className="mb-6">
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <Tabs
-              value={mediaTypeFilter}
-              onValueChange={(value) => {
-                setMediaTypeFilter(value);
-                resetVisibleItems();
-              }}
-            >
-              <TabsList>
-                <TabsTrigger value="all">All</TabsTrigger>
-                <TabsTrigger value="movie">Movies</TabsTrigger>
-                <TabsTrigger value="tv">TV Shows</TabsTrigger>
-              </TabsList>
-            </Tabs>
+        {hasControls && (
+          <section className="mb-6 flex flex-wrap items-center gap-2 sm:gap-3">
+            {hasBothTypes && (
+              <Tabs
+                value={mediaTypeFilter}
+                onValueChange={(value) => {
+                  setMediaTypeFilter(value);
+                  resetVisibleItems();
+                }}
+              >
+                <TabsList>
+                  <TabsTrigger value="all">All</TabsTrigger>
+                  <TabsTrigger value="movie">Movies</TabsTrigger>
+                  <TabsTrigger value="tv">TV Shows</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            )}
             <StreamingFilter filter={streamingFilter} counts={streamingCounts} onChange={resetVisibleItems} />
-          </div>
-          <p className="mt-3 text-sm text-muted-foreground">
-            {filteredEntries.length} item{filteredEntries.length !== 1 ? "s" : ""}
-          </p>
-        </section>
+          </section>
+        )}
 
         {isLoading ? (
           <div className="poster-grid">

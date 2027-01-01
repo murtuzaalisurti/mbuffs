@@ -148,6 +148,11 @@ export function MovieCard({
       queryClient.invalidateQueries({ queryKey: ['watched'], refetchType: 'none' });
       queryClient.invalidateQueries({ queryKey: ['watchedBatch'], refetchType: 'none' });
       queryClient.invalidateQueries({ queryKey: ['collections', 'watched', 'items'] });
+      if (data.removedFromWatchlist) {
+        queryClient.invalidateQueries({ queryKey: ['watchlist'] });
+        queryClient.invalidateQueries({ queryKey: ['collections', 'movie-status', mediaId] });
+        toast.success('Removed from watchlist');
+      }
       // Warm server cache so the next set of recs reflects this change.
       // No need to invalidate recommendation queries – client-side filtering
       // already hides watched items and warmRecommendations refreshes the

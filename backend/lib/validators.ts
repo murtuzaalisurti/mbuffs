@@ -41,6 +41,16 @@ export const bulkOperationSchema = z.object({
 
 export type BulkOperationInput = z.infer<typeof bulkOperationSchema>;
 
+export const addToWatchlistSchema = z.object({
+  title: z.string().max(500).optional(),
+  posterPath: z.string().nullable().optional(),
+  mediaType: z.enum(['movie', 'tv']).optional(),
+});
+
+export const markWatchlistSchema = z.object({
+  confirmMerge: z.boolean().optional(),
+});
+
 export const addCollaboratorSchema = z.object({
   email: z.string().email("Invalid email address"),
   permission: z.enum(['view', 'edit']).default('edit'), // Default to edit for simplicity

@@ -26,6 +26,66 @@ import { createNotification } from '../services/notificationService.js';
 import { scheduleBackground } from '../lib/waitUntilHelper.js';
 import { parseStoredMediaId, warmMediaMetadata } from '../services/mediaMetadataService.js';
 import { checkCollectionOwnership } from '../middleware/collectionAuthMiddleware.js';
+import {
+    WATCHED_COLLECTION_NAME,
+    NOT_INTERESTED_COLLECTION_NAME,
+    getOrCreateSystemCollection,
+    getWatchlist,
+    clearWatchedMark,
+} from '../lib/systemCollections.js';
+
+// Bulk copy/move target meaning "the user's watchlist", which may not exist yet
+const WATCHLIST_TARGET_ID = 'watchlist';
+
+/** Notify the other members (owner and collaborators, not the actor) that a title was added. */
+export const notifyCollectionItemAdded = async (params: {
+    collectionId: string;
+    collectionName: string;
+    ownerId: string;
+    actorId: string;
+    movieId: string;
+    mediaType?: 'movie' | 'tv';
+    title?: string;
+    posterPath?: string | null;
+}) => {
+    const { collectionId, collectionName, ownerId, actorId, movieId, mediaType, title, posterPath } = params;
+
+    const collaborators = (await sql`
+        SELECT cc.user_id FROM collection_collaborators cc
+        WHERE cc.collection_id = ${collectionId}
+    `) as Array<{ user_id: string }>;
+
+    const recipientIds = [
+        ...(ownerId && ownerId !== actorId ? [ownerId] : []),
+        ...collaborators.map((c) => c.user_id).filter((uid) => uid !== actorId),
+    ];
+
+    if (recipientIds.length === 0) return;
+
+    const notifPayload = {
+        collection_id: collectionId,
+        collection_name: collectionName,
+        tmdb_id: movieId,
+        media_type: mediaType || undefined,
+        title: title || undefined,
+        poster_path: posterPath || undefined,
+    };
+
+    scheduleBackground((async () => {
+        for (const recipientId of recipientIds) {
+            try {
+                await createNotification({
+                    recipientId,
+                    senderId: actorId,
+                    type: 'collection_item_added',
+                    payload: notifPayload,
+                });
+            } catch (err) {
+                console.error('[notifications] Failed to notify collection member:', err);
+            }
+        }
+    })());
+};
 
 interface CollectionDetailsResponse {
     collection: CollectionSummary;
@@ -46,6 +106,7 @@ export const getUserCollections = async (req: Request, res: Response, next: Next
         // Also includes user's permission: 'owner', 'edit', or 'view'
         const collections = await sql`
             SELECT c.id, c.name, c.description, c.is_public, c.owner_id, c.created_at, c.updated_at,
+                   (c.is_watchlist AND c.owner_id = ${userId}) as is_watchlist,
                    u.username as owner_username, COALESCE(u.image, u.avatar_url) as owner_avatar,
                    (
                        SELECT COALESCE(json_agg(movie_id), '[]'::json)
@@ -120,6 +181,7 @@ export const getCollectionById = async (req: Request, res: Response, next: NextF
                 : collectionData.owner_id === userId
                     ? 'owner'
                     : (collectionData.collaborator_permission as 'view' | 'edit' | null) ?? undefined,
+             is_watchlist: Boolean(userId) && collectionData.owner_id === userId && Boolean(collectionData.is_watchlist),
         };
 
         const canViewMembers = collectionSummary.user_permission === 'owner' || collectionSummary.user_permission === 'edit' || collectionSummary.user_permission === 'view';
@@ -187,7 +249,27 @@ export const getMediaCollectionMembership = async (req: Request, res: Response, 
             };
         }
 
-        res.status(200).json({ membership });
+        // The user's own watchlist, internal (hidden above) or marked
+        const watchlistRows = await sql`
+            SELECT c.id AS collection_id,
+                   cm.id IS NOT NULL AS has_media,
+                   cm.added_by_user_id
+            FROM collections c
+            LEFT JOIN collection_movies cm
+                ON cm.collection_id = c.id AND cm.movie_id = ${mediaId}
+            WHERE c.owner_id = ${userId} AND c.is_watchlist = true
+            LIMIT 1
+        ` as Array<{ collection_id: string; has_media: boolean; added_by_user_id: string | null }>;
+
+        const watchlist = watchlistRows.length > 0
+            ? {
+                collectionId: watchlistRows[0].collection_id,
+                hasMedia: watchlistRows[0].has_media,
+                addedByUserId: watchlistRows[0].added_by_user_id ?? null,
+            }
+            : null;
+
+        res.status(200).json({ membership, watchlist });
     } catch (error) {
         next(error);
     }
@@ -333,7 +415,8 @@ export const addMovieToCollection = async (req: Request, res: Response, next: Ne
                     ELSE NULL
                 END as role,
                 c.name as collection_name,
-                c.owner_id
+                c.owner_id,
+                c.is_watchlist
             FROM collections c
             LEFT JOIN collection_collaborators cc ON c.id = cc.collection_id AND cc.user_id = ${userId}
             WHERE c.id = ${collectionId}
@@ -367,47 +450,33 @@ export const addMovieToCollection = async (req: Request, res: Response, next: Ne
 
             await expireRecommendationCacheByCollection(collectionId);
 
-            res.status(201).json({ movieEntry: result[0] as {id: string, movie_id: number, added_at: string} });
-
-            // --- Notify other collection members (owner + collaborators, excluding the acting user) ---
-            const collectionName = permissionCheck[0].collection_name;
-            const ownerId = permissionCheck[0].owner_id;
-
-            const collaborators = (await sql`
-                SELECT cc.user_id FROM collection_collaborators cc
-                WHERE cc.collection_id = ${collectionId}
-            `) as Array<{ user_id: string }>;
-
-            const recipientIds = [
-                ...(ownerId && ownerId !== userId ? [ownerId] : []),
-                ...collaborators.map((c) => c.user_id).filter((uid) => uid !== userId),
-            ];
-
-            if (recipientIds.length > 0) {
-                const notifPayload = {
-                    collection_id: collectionId,
-                    collection_name: collectionName,
-                    tmdb_id: typeof movieId === 'string' ? movieId : String(movieId),
-                    media_type: mediaType || undefined,
-                    title: title || undefined,
-                    poster_path: posterPath || undefined,
-                };
-
-                scheduleBackground((async () => {
-                    for (const recipientId of recipientIds) {
-                        try {
-                            await createNotification({
-                                recipientId,
-                                senderId: userId,
-                                type: 'collection_item_added',
-                                payload: notifPayload,
-                            });
-                        } catch (err) {
-                            console.error('[notifications] Failed to notify collection member:', err);
-                        }
-                    }
-                })());
+            // The owner adding to their marked watchlist wants to watch it (again):
+            // clear their Watched mark, as a watchlist add does. Collaborators' adds
+            // leave everyone's Watched alone.
+            let removedFromWatched = false;
+            if (role === 'owner' && permissionCheck[0].is_watchlist) {
+                removedFromWatched = await clearWatchedMark(userId, String(movieId));
+                if (removedFromWatched) {
+                    await expireRecommendationCache(userId);
+                    warmPersonalizedRecommendationCache(userId);
+                }
             }
+
+            res.status(201).json({
+                movieEntry: result[0] as {id: string, movie_id: number, added_at: string},
+                removedFromWatched,
+            });
+
+            await notifyCollectionItemAdded({
+                collectionId,
+                collectionName: permissionCheck[0].collection_name,
+                ownerId: permissionCheck[0].owner_id,
+                actorId: userId,
+                movieId: typeof movieId === 'string' ? movieId : String(movieId),
+                mediaType,
+                title,
+                posterPath,
+            });
         } catch (insertError: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
             if (insertError.code === '23505') {
                 res.status(409).json({ message: 'Movie already exists in this collection' });
@@ -499,11 +568,23 @@ export const bulkItemAction = async (req: Request, res: Response, next: NextFunc
             res.status(400).json({ message: 'Validation failed', errors: validation.error.issues });
             return;
         }
-        const { action, movieIds, targetCollectionId } = validation.data;
+        const { action, movieIds } = validation.data;
+        let targetCollectionId = validation.data.targetCollectionId;
 
         if (action !== 'remove' && !targetCollectionId) {
             res.status(400).json({ message: 'Target collection ID is required for copy/move' });
             return;
+        }
+
+        // 'watchlist' targets the user's watchlist of either kind. Look it up without
+        // creating it here; the internal one is only created once the source checks pass.
+        // A marked collection targeted by its own id counts as the watchlist too.
+        const existingWatchlist = action !== 'remove' ? await getWatchlist(userId) : null;
+        const targetsWatchlistAlias = action !== 'remove' && targetCollectionId === WATCHLIST_TARGET_ID;
+        const targetsWatchlist = targetsWatchlistAlias
+            || (existingWatchlist !== null && targetCollectionId === existingWatchlist.id);
+        if (targetsWatchlistAlias) {
+            targetCollectionId = existingWatchlist?.id;
         }
 
         if (action !== 'remove' && sourceCollectionId === targetCollectionId) {
@@ -513,7 +594,7 @@ export const bulkItemAction = async (req: Request, res: Response, next: NextFunc
 
         // --- Check source collection permissions ---
         const sourceCheck = await sql`
-            SELECT c.owner_id, c.is_public, c.name, c.is_system,
+            SELECT c.owner_id, c.is_public, c.name, c.is_system, c.is_watchlist,
                 CASE
                     WHEN c.owner_id = ${userId} THEN 'owner'
                     WHEN cc.permission = 'edit' THEN 'edit'
@@ -533,8 +614,12 @@ export const bulkItemAction = async (req: Request, res: Response, next: NextFunc
         const sourceRole = sourceCheck[0].role as 'owner' | 'edit' | 'view' | null;
         const sourceIsPublic = Boolean(sourceCheck[0].is_public);
 
-        // System collections are managed only via their toggle endpoints.
-        if (sourceCheck[0].is_system) {
+        // The source is the user's own watchlist, internal or marked
+        const sourceIsOwnWatchlist = Boolean(sourceCheck[0].is_watchlist) && sourceRole === 'owner';
+
+        // System collections are managed only via their toggle endpoints, except the
+        // user's internal watchlist, whose page offers copy, move and remove.
+        if (sourceCheck[0].is_system && !sourceIsOwnWatchlist) {
             res.status(403).json({ message: 'Forbidden: System collections cannot be modified directly' });
             return;
         }
@@ -552,7 +637,15 @@ export const bulkItemAction = async (req: Request, res: Response, next: NextFunc
         }
 
         // --- Check target collection permissions (skip for remove) ---
-        if (action !== 'remove' && targetCollectionId) {
+        // The user's own watchlist needs no check: they own it, and the internal
+        // one is the only system collection bulk actions may write to.
+        if (targetsWatchlistAlias) {
+            targetCollectionId = (await getWatchlist(userId, { create: true }))!.id;
+            if (targetCollectionId === sourceCollectionId) {
+                res.status(400).json({ message: 'Source and target collections cannot be the same' });
+                return;
+            }
+        } else if (action !== 'remove' && targetCollectionId) {
             const targetCheck = await sql`
                 SELECT c.owner_id, c.name, c.is_system,
                     CASE
@@ -607,11 +700,28 @@ export const bulkItemAction = async (req: Request, res: Response, next: NextFunc
             return;
         }
 
+        // Titles the user already watched don't go into their watchlist, and stay in the source
+        let skippedWatchedCount = 0;
+        if (targetsWatchlist) {
+            const watchedRows = await sql`
+                SELECT cm.movie_id
+                FROM collection_movies cm
+                JOIN collections c ON cm.collection_id = c.id
+                WHERE c.owner_id = ${userId}
+                  AND c.is_system = true
+                  AND c.name = ${WATCHED_COLLECTION_NAME}
+                  AND cm.movie_id = ANY(${moviesToProcess.map((m) => m.movie_id)}::text[])
+            ` as Array<{ movie_id: string }>;
+            const watched = new Set(watchedRows.map((row) => row.movie_id));
+            skippedWatchedCount = moviesToProcess.filter((m) => watched.has(m.movie_id)).length;
+            moviesToProcess = moviesToProcess.filter((m) => !watched.has(m.movie_id));
+        }
+
         // --- Insert into target (skip for remove) ---
         let addedCount = 0;
         let skippedCount = 0;
 
-        if (action !== 'remove' && targetCollectionId) {
+        if (action !== 'remove' && targetCollectionId && moviesToProcess.length > 0) {
             const ids = moviesToProcess.map(() => generateId(21));
             const targetMovieIds = moviesToProcess.map((m) => m.movie_id);
             const isMovies = moviesToProcess.map((m) => m.is_movie);
@@ -630,7 +740,7 @@ export const bulkItemAction = async (req: Request, res: Response, next: NextFunc
 
         // --- Remove from source (for move and remove) ---
         let removedCount = 0;
-        if (action === 'move' || action === 'remove') {
+        if ((action === 'move' || action === 'remove') && moviesToProcess.length > 0) {
             const deleteMovieIds = moviesToProcess.map((m) => m.movie_id);
             const deleteResult = await sql`
                 DELETE FROM collection_movies
@@ -646,12 +756,17 @@ export const bulkItemAction = async (req: Request, res: Response, next: NextFunc
         if (action !== 'remove' && targetCollectionId) {
             await expireRecommendationCacheByCollection(targetCollectionId);
         }
+        if (targetsWatchlist || sourceIsOwnWatchlist) {
+            // Watchlist items are excluded from the user's recommendations
+            await expireRecommendationCache(userId);
+        }
 
         res.status(200).json({
             action,
             addedCount,
             skippedCount,
             removedCount,
+            skippedWatchedCount,
         });
     } catch (error) {
         next(error);
@@ -812,9 +927,6 @@ export const removeCollaborator = async (req: Request, res: Response, next: Next
 // WATCHED COLLECTION (System Collection)
 // ============================================================================
 
-const WATCHED_COLLECTION_NAME = '__watched__';
-const NOT_INTERESTED_COLLECTION_NAME = '__not_interested__';
-
 const getSystemCollectionItemsByName = async (userId: string, collectionName: string) => {
     const result = await sql`
         SELECT cm.movie_id, cm.added_at
@@ -940,28 +1052,11 @@ export const toggleWatchedStatus = async (req: Request, res: Response, next: Nex
     }
     
     try {
-        // First, get or create the watched collection
-        const watchedCollection = await sql`
-            SELECT id FROM collections 
-            WHERE owner_id = ${userId} 
-              AND is_system = true 
-              AND name = ${WATCHED_COLLECTION_NAME}
-            LIMIT 1
-        `;
-        
-        let collectionId: string;
-        
-        if (watchedCollection.length === 0) {
-            // Create the watched collection
-            const newCollectionId = generateId(21);
-            await sql`
-                INSERT INTO collections (id, name, description, owner_id, is_system)
-                VALUES (${newCollectionId}, ${WATCHED_COLLECTION_NAME}, 'System collection for watched items', ${userId}, true)
-            `;
-            collectionId = newCollectionId;
-        } else {
-            collectionId = watchedCollection[0].id as string;
-        }
+        const collectionId = await getOrCreateSystemCollection(
+            userId,
+            WATCHED_COLLECTION_NAME,
+            'System collection for watched items'
+        );
         
         // Check if the media is already in the watched collection
         const existing = await sql`
@@ -978,20 +1073,36 @@ export const toggleWatchedStatus = async (req: Request, res: Response, next: Nex
             `;
             await expireRecommendationCache(userId);
             warmPersonalizedRecommendationCache(userId);
-            res.status(200).json({ isWatched: false, message: 'Removed from watched' });
+            res.status(200).json({ isWatched: false, removedFromWatchlist: false, message: 'Removed from watched' });
         } else {
             // Add to watched
             const newEntryId = generateId(21);
             await sql`
                 INSERT INTO collection_movies (id, collection_id, movie_id, added_by_user_id)
                 VALUES (${newEntryId}, ${collectionId}, ${mediaId}, ${userId})
+                ON CONFLICT (collection_id, movie_id) DO NOTHING
+            `;
+            // A watched title is done with: take it off the user's own watchlist,
+            // even when that watchlist is a collection shared with others
+            const removedFromWatchlist = await sql`
+                DELETE FROM collection_movies
+                WHERE movie_id = ${mediaId}
+                  AND collection_id IN (
+                      SELECT id FROM collections
+                      WHERE owner_id = ${userId} AND is_watchlist = true
+                  )
+                RETURNING id
             `;
             await expireRecommendationCache(userId);
             warmPersonalizedRecommendationCache(userId);
             // Cache TMDB metadata now so the stats page does not have to fetch it later
             const mediaRef = parseStoredMediaId(String(mediaId));
             if (mediaRef) scheduleBackground(warmMediaMetadata(mediaRef));
-            res.status(200).json({ isWatched: true, message: 'Added to watched' });
+            res.status(200).json({
+                isWatched: true,
+                removedFromWatchlist: removedFromWatchlist.length > 0,
+                message: 'Added to watched',
+            });
         }
     } catch (error) {
         next(error);
@@ -1111,27 +1222,11 @@ export const toggleNotInterestedStatus = async (req: Request, res: Response, nex
     }
     
     try {
-        // First, get or create the not interested collection
-        const notInterestedCollection = await sql`
-            SELECT id FROM collections 
-            WHERE owner_id = ${userId} 
-              AND is_system = true 
-              AND name = ${NOT_INTERESTED_COLLECTION_NAME}
-            LIMIT 1
-        `;
-        
-        let collectionId: string;
-        
-        if (notInterestedCollection.length === 0) {
-            const newCollectionId = generateId(21);
-            await sql`
-                INSERT INTO collections (id, name, description, owner_id, is_system)
-                VALUES (${newCollectionId}, ${NOT_INTERESTED_COLLECTION_NAME}, 'System collection for not interested items', ${userId}, true)
-            `;
-            collectionId = newCollectionId;
-        } else {
-            collectionId = notInterestedCollection[0].id as string;
-        }
+        const collectionId = await getOrCreateSystemCollection(
+            userId,
+            NOT_INTERESTED_COLLECTION_NAME,
+            'System collection for not interested items'
+        );
         
         const existing = await sql`
             SELECT id FROM collection_movies 
@@ -1152,6 +1247,7 @@ export const toggleNotInterestedStatus = async (req: Request, res: Response, nex
             await sql`
                 INSERT INTO collection_movies (id, collection_id, movie_id, added_by_user_id)
                 VALUES (${newEntryId}, ${collectionId}, ${mediaId}, ${userId})
+                ON CONFLICT (collection_id, movie_id) DO NOTHING
             `;
             await expireRecommendationCache(userId);
             warmPersonalizedRecommendationCache(userId);

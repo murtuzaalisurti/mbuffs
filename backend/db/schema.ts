@@ -149,9 +149,13 @@ export const collections = pgTable("collections", {
 	updatedAt: timestamp("updated_at", { withTimezone: true, mode: 'string' }).default(sql`CURRENT_TIMESTAMP`),
 	shareableId: text("shareable_id"),
 	isSystem: boolean("is_system").default(false).notNull(),
+	// The user's watchlist: the internal one (also is_system) or a collection they marked
+	isWatchlist: boolean("is_watchlist").default(false).notNull(),
 }, (table) => [
 	index("collections_owner_id_idx").using("btree", table.ownerId.asc().nullsLast().op("text_ops")),
 	index("idx_collections_owner_id").using("btree", table.ownerId.asc().nullsLast().op("text_ops")),
+	uniqueIndex("collections_system_name_per_owner").on(table.ownerId, table.name).where(sql`is_system = true`),
+	uniqueIndex("collections_one_watchlist_per_owner").on(table.ownerId).where(sql`is_watchlist = true`),
 	foreignKey({
 		columns: [table.ownerId],
 		foreignColumns: [user.id],

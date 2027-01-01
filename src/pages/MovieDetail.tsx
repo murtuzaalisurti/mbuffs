@@ -1,18 +1,15 @@
 import { useParams, Link, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { fetchMediaPageDetailsApi, fetchPersonCreditsApi, fetchStudioMoviesApi, fetchUserCollectionsApi, fetchRecommendationCollectionsApi, fetchCollectionMembershipApi, addMovieToCollectionApi, removeMovieFromCollectionApi, getImageUrl, fetchTmdbCollectionDetailsApi, fetchCombinedRatingsApi, fetchOmdbRatingsApi, getWatchedStatusApi, toggleWatchedStatusApi, getNotInterestedStatusApi, toggleNotInterestedStatusApi, fetchUserPreferencesApi } from '@/lib/api';
-import { MovieDetails, MediaPageDetails, Network, ProductionCompany, Video, CastMember, CrewMember, CollectionSummary, WatchProvider, PersonCreditsResponse, PersonCredit, VideosResponse, CreditsResponse, TmdbCollectionDetails, CombinedRatingsResponse, OmdbRatingsResponse, UserPreferences, SearchResults, RecommendationCollectionsResponse } from '@/lib/types';
+import { fetchMediaPageDetailsApi, fetchPersonCreditsApi, fetchStudioMoviesApi, fetchUserCollectionsApi, getImageUrl, fetchTmdbCollectionDetailsApi, fetchCombinedRatingsApi, fetchOmdbRatingsApi, getWatchedStatusApi, toggleWatchedStatusApi, getNotInterestedStatusApi, toggleNotInterestedStatusApi, fetchUserPreferencesApi } from '@/lib/api';
+import { MovieDetails, MediaPageDetails, Network, ProductionCompany, Video, CastMember, CrewMember, WatchProvider, PersonCreditsResponse, PersonCredit, VideosResponse, CreditsResponse, TmdbCollectionDetails, CombinedRatingsResponse, OmdbRatingsResponse, UserPreferences, SearchResults } from '@/lib/types';
 import { Navbar } from "@/components/Navbar";
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { CertificationBadge } from '@/components/CertificationBadge';
 import { ParentalGuidance } from '@/components/ParentalGuidance';
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Button } from '@/components/ui/button';
-import { ImageOff, Star, Play, User, Bookmark, MoreHorizontal, Loader2, Plus, Clock, Calendar, Globe, X, MessageSquare, ChevronRight, Eye, EyeOff, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { ImageOff, Star, Play, User, Bookmark, MoreHorizontal, Plus, Clock, Calendar, Globe, X, MessageSquare, ChevronRight, Eye, EyeOff, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { useState, useRef, useMemo, useEffect } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { useUserRegion } from '@/hooks/useUserRegion';
@@ -20,7 +17,6 @@ import {
     getPreferencesQueryKey,
     setNotInterestedStatusBatchQueryData,
     setWatchedStatusBatchQueryData,
-    RECOMMENDATION_TOGGLE_DEBOUNCE_MS,
 } from '@/lib/recommendationQueries';
 import { useWarmRecommendations } from '@/App';
 import { toast } from 'sonner';
@@ -32,10 +28,11 @@ import type { ReviewSummaryResponse } from '@/lib/types';
 import { useOmdbRatings, enrichMoviesWithImdbRatings } from '@/hooks/useOmdbRatings';
 import { posterTransitionName, personTransitionName, seasonTransitionName, nameSharedElementOnClick, posterLinkProps, type PosterLinkState, type PersonLinkState } from '@/lib/posterTransition';
 import { useAmbientFromImage } from '@/lib/ambient';
+import { useCollectionToggles, getMembershipQueryKey } from '@/hooks/useCollectionToggles';
+import { SaveToCollectionPopover } from '@/components/collection/SaveToCollectionPopover';
 
 const TMDB_LOGO_BASE = 'https://image.tmdb.org/t/p/w92';
 const PROVIDER_PREVIEW_COUNT = 3;
-const RECOMMENDATION_COLLECTIONS_QUERY_KEY = ['recommendations', 'collections'];
 
 // The backend returns parental guidance from cache immediately and scrapes
 // uncached titles in the background. Poll a few times so freshly-scraped data
@@ -344,146 +341,20 @@ const MovieDetail = () => {
     // Construct the media ID as stored in collections (TV shows have 'tv' suffix)
     const collectionMediaId = isMovie ? mediaId : `${mediaId}tv`;
 
-    // Which of the user's collections contain this movie/show (one request, run
-    // in parallel with the collections list rather than after it)
-    const collections = collectionsData?.collections ?? [];
-    const movieStatusQueryKey = ['collections', 'movie-status', collectionMediaId];
-    const { data: movieStatusMap, isLoading: isLoadingMovieStatus, refetch: refetchMovieStatus } = useQuery({
-        queryKey: movieStatusQueryKey,
-        queryFn: async () => (await fetchCollectionMembershipApi(collectionMediaId!)).membership,
+    // Which of the user's collections (and watchlist) contain this title, with
+    // debounced add/remove toggles for the save menu.
+    const collectionToggles = useCollectionToggles({
+        mediaId: collectionMediaId,
+        meta: {
+            title: isMovie ? (mediaDetails as MovieDetails)?.title : (mediaDetails as MovieDetails)?.name,
+            posterPath: mediaDetails?.poster_path ?? null,
+            mediaType,
+        },
         enabled: isLoggedIn && !!mediaId && !!mediaType,
+        userId: currentUser?.id,
+        recommendationsEnabled,
     });
-
-    // Check if movie is in at least one collection
-    const isInAnyCollection = movieStatusMap ? Object.values(movieStatusMap).some(status => status.hasMedia) : false;
-
-    // Type for movie status map
-    type MovieStatusMap = Record<string, { hasMedia: boolean; addedByUserId: string | null }>;
-
-    // Debounce rapid collection toggles (e.g. adding a movie to several
-    // collections in quick succession) into a single batch of API calls so
-    // the backend expires the recommendation cache once per burst instead of
-    // per click. Optimistic UI is instant; the network write is deferred.
-    const collectionToggleDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const pendingCollectionOpsRef = useRef<Map<string, 'add' | 'remove'>>(new Map());
-    const originalMovieStatusRef = useRef<MovieStatusMap | null>(null);
-
-    const flushPendingCollectionOps = async () => {
-        const ops = pendingCollectionOpsRef.current;
-        const original = originalMovieStatusRef.current;
-        if (ops.size === 0) return;
-
-        pendingCollectionOpsRef.current = new Map();
-        originalMovieStatusRef.current = null;
-
-        const tasks: Promise<void>[] = [];
-        const successfulCollectionIds = new Set<string>();
-
-        for (const [collectionId, operation] of ops.entries()) {
-            // Skip no-ops: if the server already has this state, don't write.
-            // (Handles e.g. add → remove → add within one burst.)
-            const originalHasMedia = original?.[collectionId]?.hasMedia ?? false;
-            if (operation === 'add' && originalHasMedia) continue;
-            if (operation === 'remove' && !originalHasMedia) continue;
-
-            if (operation === 'add') {
-                tasks.push(
-                    addMovieToCollectionApi(collectionId, { movieId: collectionMediaId as unknown as number, title: isMovie ? (mediaDetails as MovieDetails)?.title : (mediaDetails as MovieDetails)?.name, posterPath: mediaDetails?.poster_path ?? null, mediaType })
-                        .then(() => {
-                            successfulCollectionIds.add(collectionId);
-                            queryClient.invalidateQueries({ queryKey: ['collection', collectionId] });
-                        })
-                        .catch((error: Error & { data?: { message?: string } }) => {
-                            queryClient.setQueryData<MovieStatusMap>(movieStatusQueryKey, (old) => ({
-                                ...old,
-                                [collectionId]: { hasMedia: false, addedByUserId: null },
-                            }));
-                            if (error?.data?.message?.includes('already exists')) {
-                                toast.error('Already in this collection');
-                            } else {
-                                toast.error('Failed to add to collection');
-                            }
-                        })
-                );
-            } else {
-                tasks.push(
-                    removeMovieFromCollectionApi(collectionId, collectionMediaId!)
-                        .then(() => {
-                            successfulCollectionIds.add(collectionId);
-                            queryClient.invalidateQueries({ queryKey: ['collection', collectionId] });
-                        })
-                        .catch(() => {
-                            queryClient.setQueryData<MovieStatusMap>(movieStatusQueryKey, (old) => ({
-                                ...old,
-                                [collectionId]: { hasMedia: true, addedByUserId: currentUser?.id ?? null },
-                            }));
-                            toast.error('Failed to remove from collection');
-                        })
-                );
-            }
-        }
-
-        await Promise.allSettled(tasks);
-
-        if (successfulCollectionIds.size > 0 && recommendationsEnabled) {
-            const recommendationCollections = await queryClient.fetchQuery<RecommendationCollectionsResponse>({
-                queryKey: RECOMMENDATION_COLLECTIONS_QUERY_KEY,
-                queryFn: fetchRecommendationCollectionsApi,
-                staleTime: 1000 * 60 * 5,
-            }).catch(() => null);
-
-            const changedRecommendationSource = recommendationCollections?.collections.some(({ id }) =>
-                successfulCollectionIds.has(id)
-            );
-
-            if (changedRecommendationSource) {
-                warmRecommendations();
-            }
-        }
-    };
-
-    const handleCollectionToggle = (collectionId: string, isCurrentlyInCollection: boolean) => {
-        const operation: 'add' | 'remove' = isCurrentlyInCollection ? 'remove' : 'add';
-
-        // Snapshot the server state at the start of a burst so we can skip
-        // no-op operations at flush time (e.g. add → remove → add).
-        if (!collectionToggleDebounceRef.current) {
-            originalMovieStatusRef.current = queryClient.getQueryData<MovieStatusMap>(movieStatusQueryKey) ?? null;
-        }
-
-        pendingCollectionOpsRef.current.set(collectionId, operation);
-
-        // Optimistic update — instant UI feedback.
-        queryClient.cancelQueries({ queryKey: movieStatusQueryKey });
-        queryClient.setQueryData<MovieStatusMap>(movieStatusQueryKey, (old) => ({
-            ...old,
-            [collectionId]: {
-                hasMedia: operation === 'add',
-                addedByUserId: operation === 'add' ? (currentUser?.id ?? null) : null,
-            },
-        }));
-
-        if (collectionToggleDebounceRef.current) {
-            clearTimeout(collectionToggleDebounceRef.current);
-        }
-        collectionToggleDebounceRef.current = setTimeout(() => {
-            collectionToggleDebounceRef.current = null;
-            void flushPendingCollectionOps();
-        }, RECOMMENDATION_TOGGLE_DEBOUNCE_MS);
-    };
-
-    // Flush a pending burst on unmount or navigation to a different movie so
-    // changes are not silently dropped.
-    useEffect(() => {
-        return () => {
-            if (collectionToggleDebounceRef.current) {
-                clearTimeout(collectionToggleDebounceRef.current);
-                collectionToggleDebounceRef.current = null;
-                void flushPendingCollectionOps();
-            }
-        };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [collectionMediaId, queryClient]);
+    const isSaved = collectionToggles.isSaved;
 
     // Watched status query and mutation
     const watchedQueryKey = ['watched', collectionMediaId];
@@ -529,6 +400,11 @@ const MovieDetail = () => {
             queryClient.invalidateQueries({ queryKey: ['watched'], refetchType: 'none' });
             queryClient.invalidateQueries({ queryKey: ['watchedBatch'], refetchType: 'none' });
             queryClient.invalidateQueries({ queryKey: ['collections', 'watched', 'items'] });
+            if (data.removedFromWatchlist) {
+                queryClient.invalidateQueries({ queryKey: ['watchlist'] });
+                queryClient.invalidateQueries({ queryKey: getMembershipQueryKey(collectionMediaId) });
+                toast.success('Removed from watchlist');
+            }
             // Warm server cache so the next set of recs reflects this change
             warmRecommendations();
         },
@@ -879,96 +755,23 @@ const MovieDetail = () => {
 
                         {/* Action Buttons - Mobile Only */}
                         <div className="pt-2 flex justify-center gap-4 md:hidden">
-                            <Popover open={collectionsOpen} onOpenChange={setCollectionsOpen}>
-                                <PopoverTrigger asChild>
-                                    <button
-                                        className="flex flex-col items-center justify-center w-20 h-20 rounded-2xl border border-border bg-secondary/40 hover:bg-secondary/70 transition-[background-color,scale] duration-(--dur-fast) active:scale-95"
-                                    >
-                                        <Bookmark className={`h-6 w-6 text-foreground/90 ${isInAnyCollection ? 'fill-current' : ''}`} />
-                                        <span className="text-xs font-semibold text-foreground/70 mt-1.5">Save</span>
-                                    </button>
-                                </PopoverTrigger>
-                                <PopoverContent className="w-72 p-0 border-border bg-popover shadow-xl shadow-black/40" align="start">
-                                    <div className="px-4 py-3 border-b border-border">
-                                        <p className="text-sm font-semibold text-foreground">
-                                            Save to collection
-                                        </p>
-                                    </div>
-                                    <div className="p-1.5 max-h-[300px] overflow-y-auto custom-scrollbar">
-                                        {!isLoggedIn ? (
-                                            <div className="py-6 px-4 text-center space-y-3">
-                                                <p className="text-sm text-muted-foreground">
-                                                    Sign in to save this to your collections
-                                                </p>
-                                                <Button asChild size="sm" className="w-full">
-                                                    <Link to="/login" state={{ from: location, message: 'Sign in to save this title to your collections.' }}>
-                                                        Sign in
-                                                    </Link>
-                                                </Button>
-                                            </div>
-                                        ) : isLoadingCollections || isLoadingMovieStatus ? (
-                                            <div className="flex items-center justify-center py-6">
-                                                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                                            </div>
-                                        ) : collectionsData?.collections?.length === 0 ? (
-                                            <div className="py-6 px-4 text-center">
-                                                <p className="text-sm text-muted-foreground">
-                                                    No collections yet
-                                                </p>
-                                                <Button variant="link" size="sm" className="mt-1 h-auto p-0 text-primary" asChild>
-                                                    <a href="/collections">Create one</a>
-                                                </Button>
-                                            </div>
-                                        ) : (
-                                            collectionsData?.collections?.map((collection: CollectionSummary) => {
-                                                const status = movieStatusMap?.[collection.id];
-                                                const isInCollection = status?.hasMedia ?? false;
-                                                const addedByUserId = status?.addedByUserId;
-
-                                                const isOwner = collection.user_permission === 'owner';
-                                                const isEditPermission = collection.user_permission === 'edit';
-                                                const isViewOnly = collection.user_permission === 'view';
-
-                                                const canAdd = isOwner || isEditPermission;
-                                                const canRemove = isOwner || (isEditPermission && addedByUserId === currentUser?.id);
-                                                const canToggle = isInCollection ? canRemove : canAdd;
-                                                const isDisabled = !canToggle;
-
-                                                return (
-                                                    <div
-                                                        key={collection.id}
-                                                        className={`flex items-center gap-3 px-3 py-2.5 rounded-md transition-all group ${
-                                                            isDisabled
-                                                                ? 'opacity-50 cursor-not-allowed'
-                                                                : 'hover:bg-accent/50 cursor-pointer'
-                                                        }`}
-                                                        onClick={() => canToggle && handleCollectionToggle(collection.id, isInCollection)}
-                                                    >
-                                                        <Checkbox
-                                                            checked={isInCollection}
-                                                            disabled={isDisabled}
-                                                            onCheckedChange={() => canToggle && handleCollectionToggle(collection.id, isInCollection)}
-                                                            className={`pointer-events-none rounded-full w-5 h-5 border-muted-foreground/30 data-[state=checked]:bg-primary data-[state=checked]:border-primary transition-all ${
-                                                                isDisabled ? '' : 'group-hover:border-muted-foreground/50'
-                                                            }`}
-                                                        />
-                                                        <span className={`text-sm truncate flex-1 transition-colors ${
-                                                            isInCollection
-                                                                ? 'text-foreground font-medium'
-                                                                : isDisabled
-                                                                    ? 'text-muted-foreground'
-                                                                    : 'text-muted-foreground group-hover:text-foreground'
-                                                        }`}>
-                                                            {collection.name}
-                                                            {isViewOnly && <span className="text-xs ml-1">(view only)</span>}
-                                                        </span>
-                                                    </div>
-                                                );
-                                            })
-                                        )}
-                                    </div>
-                                </PopoverContent>
-                            </Popover>
+                            <SaveToCollectionPopover
+                                align="start"
+                                open={collectionsOpen}
+                                onOpenChange={setCollectionsOpen}
+                                isLoggedIn={isLoggedIn}
+                                currentUserId={currentUser?.id}
+                                collections={collectionsData?.collections}
+                                isLoadingCollections={isLoadingCollections}
+                                toggles={collectionToggles}
+                            >
+                                <button
+                                    className="flex flex-col items-center justify-center w-20 h-20 rounded-2xl border border-border bg-secondary/40 hover:bg-secondary/70 transition-[background-color,scale] duration-(--dur-fast) active:scale-95"
+                                >
+                                    <Bookmark className={`h-6 w-6 text-foreground/90 ${isSaved ? 'fill-current' : ''}`} />
+                                    <span className="text-xs font-semibold text-foreground/70 mt-1.5">Save</span>
+                                </button>
+                            </SaveToCollectionPopover>
 
                             {isLoggedIn && (
                                 <>
@@ -1512,96 +1315,21 @@ const MovieDetail = () => {
                                     </>
                                 )}
 
-                                <Popover>
-                                    <PopoverTrigger asChild>
-                                        <button
-                                            className="flex-1 flex items-center justify-center h-12 rounded-xl hover:bg-secondary/70 transition-colors cursor-pointer"
-                                            title="Save"
-                                        >
-                                            <Bookmark className={`h-5 w-5 text-foreground/90 ${isInAnyCollection ? 'fill-current' : ''}`} />
-                                        </button>
-                                    </PopoverTrigger>
-                                <PopoverContent className="w-72 p-0 border-border bg-popover shadow-xl shadow-black/40" align="end">
-                                    <div className="px-4 py-3 border-b border-border">
-                                        <p className="text-sm font-semibold text-foreground">
-                                            Save to collection
-                                        </p>
-                                    </div>
-                                    <div className="p-1.5 max-h-[300px] overflow-y-auto custom-scrollbar">
-                                        {!isLoggedIn ? (
-                                            <div className="py-6 px-4 text-center space-y-3">
-                                                <p className="text-sm text-muted-foreground">
-                                                    Sign in to save this to your collections
-                                                </p>
-                                                <Button asChild size="sm" className="w-full">
-                                                    <Link to="/login" state={{ from: location, message: 'Sign in to save this title to your collections.' }}>
-                                                        Sign in
-                                                    </Link>
-                                                </Button>
-                                            </div>
-                                        ) : isLoadingCollections || isLoadingMovieStatus ? (
-                                            <div className="flex items-center justify-center py-6">
-                                                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                                            </div>
-                                        ) : collectionsData?.collections?.length === 0 ? (
-                                            <div className="py-6 px-4 text-center">
-                                                <p className="text-sm text-muted-foreground">
-                                                    No collections yet
-                                                </p>
-                                                <Button variant="link" size="sm" className="mt-1 h-auto p-0 text-primary" asChild>
-                                                    <a href="/collections">Create one</a>
-                                                </Button>
-                                            </div>
-                                        ) : (
-                                            collectionsData?.collections?.map((collection: CollectionSummary) => {
-                                                const status = movieStatusMap?.[collection.id];
-                                                const isInCollection = status?.hasMedia ?? false;
-                                                const addedByUserId = status?.addedByUserId;
-
-                                                const isOwner = collection.user_permission === 'owner';
-                                                const isEditPermission = collection.user_permission === 'edit';
-                                                const isViewOnly = collection.user_permission === 'view';
-
-                                                const canAdd = isOwner || isEditPermission;
-                                                const canRemove = isOwner || (isEditPermission && addedByUserId === currentUser?.id);
-                                                const canToggle = isInCollection ? canRemove : canAdd;
-                                                const isDisabled = !canToggle;
-
-                                                return (
-                                                    <div
-                                                        key={collection.id}
-                                                        className={`flex items-center gap-3 px-3 py-2.5 rounded-md transition-all group ${
-                                                            isDisabled
-                                                                ? 'opacity-50 cursor-not-allowed'
-                                                                : 'hover:bg-accent/50 cursor-pointer'
-                                                        }`}
-                                                        onClick={() => canToggle && handleCollectionToggle(collection.id, isInCollection)}
-                                                    >
-                                                        <Checkbox
-                                                            checked={isInCollection}
-                                                            disabled={isDisabled}
-                                                            onCheckedChange={() => canToggle && handleCollectionToggle(collection.id, isInCollection)}
-                                                            className={`pointer-events-none rounded-full w-5 h-5 border-muted-foreground/30 data-[state=checked]:bg-primary data-[state=checked]:border-primary transition-all ${
-                                                                isDisabled ? '' : 'group-hover:border-muted-foreground/50'
-                                                            }`}
-                                                        />
-                                                        <span className={`text-sm truncate flex-1 transition-colors ${
-                                                            isInCollection
-                                                                ? 'text-foreground font-medium'
-                                                                : isDisabled
-                                                                    ? 'text-muted-foreground'
-                                                                    : 'text-muted-foreground group-hover:text-foreground'
-                                                        }`}>
-                                                            {collection.name}
-                                                            {isViewOnly && <span className="text-xs ml-1">(view only)</span>}
-                                                        </span>
-                                                    </div>
-                                                );
-                                            })
-                                        )}
-                                    </div>
-                                </PopoverContent>
-                                </Popover>
+                                <SaveToCollectionPopover
+                                    align="end"
+                                    isLoggedIn={isLoggedIn}
+                                    currentUserId={currentUser?.id}
+                                    collections={collectionsData?.collections}
+                                    isLoadingCollections={isLoadingCollections}
+                                    toggles={collectionToggles}
+                                >
+                                    <button
+                                        className="flex-1 flex items-center justify-center h-12 rounded-xl hover:bg-secondary/70 transition-colors cursor-pointer"
+                                        title="Save"
+                                    >
+                                        <Bookmark className={`h-5 w-5 text-foreground/90 ${isSaved ? 'fill-current' : ''}`} />
+                                    </button>
+                                </SaveToCollectionPopover>
                             </div>
 
                             {/* Mbuff Score & Your Rating */}

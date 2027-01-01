@@ -178,7 +178,8 @@ backend/db/schema.ts:121-140
 | `description` | text | Optional |
 | `is_public` | boolean | Default false |
 | `owner_id` | text (FK → user) | Owner |
-| `is_system` | boolean | `true` for watched/not-interested |
+| `is_system` | boolean | `true` for watched/not-interested and the internal watchlist |
+| `is_watchlist` | boolean | `true` for the user's one watchlist: the internal `__watchlist__` or a collection they marked |
 | `shareable_id` | text (unique) | Sharing link ID |
 
 ### `collection_movies`
@@ -287,7 +288,7 @@ This is the core function. It builds a shared, fully-ranked candidate pool used 
 2. Get source collections (user_recommendation_collections)
 3. If no source collections → fall back to watched history (last 12 items)
 4. If no watched history either → cold start path
-5. Get exclusion set (source collection items + system collection items)
+5. Get exclusion set (source collection items + system collection items + watchlist items). A marked watchlist can still be a source: its titles seed taste but are never recommended.
 6. Sample up to 20 source items (deterministic sampling)
 7. For each sampled item, fetch in parallel:
    - TMDB details (genre profiling)
