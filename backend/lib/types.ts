@@ -80,6 +80,7 @@ export interface CollectionSummary {
   owner_username?: string | null; // Optional: added via join
   owner_avatar?: string | null;   // Optional: added via join
   user_permission?: 'owner' | 'edit' | 'view'; // User's permission on this collection
+  is_watchlist?: boolean; // True only for the owner viewing their own watchlist
 }
 
 // Movie entry within a collection (as returned by backend)
@@ -109,6 +110,8 @@ export interface CollectionRow {
     owner_id: string;
     created_at: string; 
     updated_at: string; 
+    is_system?: boolean;
+    is_watchlist?: boolean;
 }
 
 // Define GoogleUser type used internally in controller

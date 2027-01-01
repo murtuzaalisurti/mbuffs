@@ -25,6 +25,7 @@ const PersonDetail = lazy(() => import('./pages/PersonDetail'));
 const ForYou = lazy(() => import('./pages/ForYou'));
 const WatchedItems = lazy(() => import('./pages/WatchedItems'));
 const NotInterestedItems = lazy(() => import('./pages/NotInterestedItems'));
+const Watchlist = lazy(() => import('./pages/Watchlist'));
 const Auth = lazy(() => import('./pages/Auth'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/ResetPassword'));
@@ -255,6 +256,14 @@ const router = createBrowserRouter(
         element={
           <ProtectedRoute>
             <NotInterestedItems />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/watchlist"
+        element={
+          <ProtectedRoute>
+            <Watchlist />
           </ProtectedRoute>
         }
       />

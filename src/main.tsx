@@ -8,6 +8,7 @@ import './index.css';
 import { installImageFadeIn } from './lib/imageFade';
 import { installRevealOnScroll } from './lib/revealOnScroll';
 import { installScrollHoverGuard } from './lib/scrollHoverGuard';
+import { installScrollbarReveal } from './lib/scrollbarReveal';
 import { installMotionPreference } from './lib/motionPreference';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -28,6 +29,7 @@ installMotionPreference();
 installImageFadeIn();
 installRevealOnScroll();
 installScrollHoverGuard();
+installScrollbarReveal();
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

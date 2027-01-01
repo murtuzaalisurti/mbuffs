@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { fetchUserCollectionsApi, createCollectionApi, deleteCollectionApi, updateCollectionApi } from '@/lib/api';
-import { UserCollectionsResponse, CreateCollectionInput, CollectionSummary, UpdateCollectionInput } from '@/lib/types';
+import { fetchUserCollectionsApi, createCollectionApi, deleteCollectionApi, updateCollectionApi, fetchWatchlistApi } from '@/lib/api';
+import { UserCollectionsResponse, CreateCollectionInput, CollectionSummary, UpdateCollectionInput, WatchlistResponse } from '@/lib/types';
+import { WatchlistBadge } from '@/components/collection/WatchlistBadge';
 import { CollectionPreview } from '@/components/collection/CollectionPreview';
 import { Navbar } from "@/components/Navbar";
 import { Button } from "@/components/ui/button";
@@ -13,13 +14,15 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from '@/components/ui/skeleton';
 import { Link } from 'react-router-dom';
-import { Plus, Film, Loader2, MoreHorizontal, Trash2, Copy, Edit } from 'lucide-react';
+import { Plus, Film, Loader2, MoreHorizontal, Trash2, Copy, Edit, Bookmark, BookmarkX, ChevronRight } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { toast } from "sonner";
 import { useAuth } from '@/hooks/useAuth';
+import { cn } from '@/lib/utils';
+import { useWatchlistMarking } from '@/hooks/useWatchlistMarking';
 
 const frontendCreateCollectionSchema = z.object({
   name: z.string().min(1, "Collection name cannot be empty").max(255),
@@ -55,6 +58,30 @@ const Collections = () => {
     queryFn: fetchUserCollectionsApi,
   });
 
+  // Shares its key with the /watchlist page and the Save menu
+  const { data: watchlistData } = useQuery<WatchlistResponse, Error>({
+    queryKey: ['watchlist'],
+    queryFn: fetchWatchlistApi,
+    enabled: !!currentUser,
+    staleTime: 1000 * 60 * 2,
+  });
+
+  const { mark: markWatchlist, unmark: unmarkWatchlist, pendingId: watchlistPendingId, confirmDialog: watchlistConfirmDialog } = useWatchlistMarking();
+
+  // The marked watchlist goes first; the rest keep the server order
+  const collections = useMemo(() => {
+    const list = collectionsData?.collections ?? [];
+    const watchlist = list.find((c) => c.is_watchlist);
+    return watchlist ? [watchlist, ...list.filter((c) => c !== watchlist)] : list;
+  }, [collectionsData]);
+
+  // The built-in watchlist is not a listed collection, so it gets its own row.
+  // Hidden once a collection is marked, since that row already shows.
+  const showBuiltInWatchlist = !!watchlistData
+    && !collections.some((c) => c.is_watchlist)
+    && (watchlistData.watchlist === null || watchlistData.watchlist.isInternal);
+  const builtInWatchlistCount = watchlistData?.watchlist?.isInternal ? watchlistData.items.length : 0;
+
   const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm<FrontendCreateCollectionInput>({
     resolver: zodResolver(frontendCreateCollectionSchema),
     defaultValues: {
@@ -87,6 +114,8 @@ const Collections = () => {
     onSuccess: () => {
       toast.success("Collection deleted successfully!");
       queryClient.invalidateQueries({ queryKey: COLLECTIONS_QUERY_KEY });
+      // The deleted collection may have been the watchlist
+      queryClient.invalidateQueries({ queryKey: ['watchlist'] });
       setDeleteAlertOpen(null);
     },
     onError: (error) => {
@@ -229,6 +258,33 @@ const Collections = () => {
           </Dialog>
         </div>
 
+        {/* Built-in watchlist: opens /watchlist, no menu since it can't be edited */}
+        {!isLoading && !isError && showBuiltInWatchlist && (
+          <Link
+            to="/watchlist"
+            className="group mb-3 flex items-center gap-4 rounded-xl border border-primary/15 bg-primary/[0.06] p-4 transition-all duration-200 hover:border-primary/30 hover:bg-primary/10"
+          >
+            {builtInWatchlistCount > 0 ? (
+              <CollectionPreview movieIds={watchlistData?.items.slice(0, 4).map((item) => item.movie_id)} />
+            ) : (
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-primary/10">
+                <Bookmark className="h-5 w-5 text-primary" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <h3 className="flex items-center gap-2 font-medium text-foreground transition-colors group-hover:text-primary">
+                Watchlist
+              </h3>
+              <p className="truncate text-sm text-muted-foreground">
+                {builtInWatchlistCount > 0
+                  ? `${builtInWatchlistCount} ${builtInWatchlistCount === 1 ? 'title' : 'titles'} to watch`
+                  : 'Save titles to watch later, or mark a collection below as your watchlist'}
+              </p>
+            </div>
+            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
+          </Link>
+        )}
+
         {/* Content */}
         {isLoading ? (
           <div className="space-y-3">
@@ -249,13 +305,18 @@ const Collections = () => {
           </div>
         ) : hasCollections ? (
           <div className="space-y-3 animate-stagger">
-            {collectionsData.collections.map((collection) => {
+            {collections.map((collection) => {
               const isOwner = collection.owner_id === currentUser?.id;
               return (
                 <div key={collection.id} className="group relative">
                   <Link 
                     to={`/collection/${collection.id}`}
-                    className="flex items-center gap-4 p-4 rounded-xl bg-muted/40 hover:bg-muted/60 transition-all duration-200"
+                    className={cn(
+                      "flex items-center gap-4 p-4 rounded-xl border transition-all duration-200",
+                      collection.is_watchlist
+                        ? "border-primary/15 bg-primary/[0.06] hover:border-primary/30 hover:bg-primary/10"
+                        : "border-transparent bg-muted/40 hover:bg-muted/60"
+                    )}
                   >
                     {/* Preview Collage */}
                     <CollectionPreview movieIds={collection.preview_movie_ids} />
@@ -271,6 +332,7 @@ const Collections = () => {
                             Public
                           </span>
                         )}
+                        {collection.is_watchlist && <WatchlistBadge className="shrink-0" />}
                         <p className="text-sm text-muted-foreground truncate">
                           {collection.description || `Created ${formatDate(collection.created_at)}`}
                         </p>
@@ -286,11 +348,14 @@ const Collections = () => {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                          aria-label={`Options for ${collection.name}`}
                         >
-                          <MoreHorizontal className="h-4 w-4" />
+                          {watchlistPendingId === collection.id
+                            ? <Loader2 className="h-4 w-4 animate-spin" />
+                            : <MoreHorizontal className="h-4 w-4" />}
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuContent align="end" className="w-48">
                         <DropdownMenuItem onClick={() => copyCollectionLink(collection.id)} className="cursor-pointer">
                           <Copy className="mr-2 h-4 w-4" />
                           Copy Link
@@ -301,6 +366,25 @@ const Collections = () => {
                               <Edit className="mr-2 h-4 w-4" />
                               Edit
                             </DropdownMenuItem>
+                            {collection.is_watchlist ? (
+                              <DropdownMenuItem
+                                className="cursor-pointer"
+                                disabled={watchlistPendingId !== null}
+                                onClick={() => unmarkWatchlist(collection)}
+                              >
+                                <BookmarkX className="mr-2 h-4 w-4" />
+                                Unmark watchlist
+                              </DropdownMenuItem>
+                            ) : (
+                              <DropdownMenuItem
+                                className="cursor-pointer"
+                                disabled={watchlistPendingId !== null}
+                                onClick={() => { void markWatchlist(collection); }}
+                              >
+                                <Bookmark className="mr-2 h-4 w-4" />
+                                Mark as watchlist
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
                             <DropdownMenuItem
                               className="text-destructive focus:text-destructive cursor-pointer"
@@ -322,6 +406,7 @@ const Collections = () => {
                         <AlertDialogTitle>Delete collection?</AlertDialogTitle>
                         <AlertDialogDescription>
                           This will permanently delete "<span className="font-medium text-foreground">{collection.name}</span>" and cannot be undone.
+                          {collection.is_watchlist && ' It is your watchlist, so your next save starts a new empty one.'}
                         </AlertDialogDescription>
                       </AlertDialogHeader>
                       <AlertDialogFooter>
@@ -355,6 +440,8 @@ const Collections = () => {
             </Button>
           </div>
         )}
+
+        {watchlistConfirmDialog}
 
         {/* Edit Collection Dialog */}
         <Dialog open={isEditDialogOpen} onOpenChange={(open) => {

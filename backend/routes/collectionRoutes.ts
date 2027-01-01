@@ -21,6 +21,13 @@ import {
     getNotInterestedStatusBatch,
     toggleNotInterestedStatus
 } from '../controllers/collectionController.js';
+import {
+    getWatchlistHandler,
+    addToWatchlist,
+    removeFromWatchlist,
+    markAsWatchlist,
+    unmarkAsWatchlist,
+} from '../controllers/watchlistController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
 import {
     requireCollectionPermission,
@@ -37,6 +44,23 @@ router.post('/', requireAuth as RequestHandler, createCollection as RequestHandl
 
 // Which of the user's collections contain a media item (movie id, or "<id>tv")
 router.get('/membership/:mediaId', requireAuth as RequestHandler, getMediaCollectionMembership as RequestHandler);
+
+// Watchlist. Registered before '/:collectionId' so '/watchlist' isn't read as a collection id.
+router.get('/watchlist', requireAuth as RequestHandler, getWatchlistHandler as RequestHandler);
+router.post('/watchlist/items/:mediaId', requireAuth as RequestHandler, addToWatchlist as RequestHandler);
+router.delete('/watchlist/items/:mediaId', requireAuth as RequestHandler, removeFromWatchlist as RequestHandler);
+router.put(
+    '/:collectionId/watchlist',
+    requireAuth as RequestHandler,
+    requireCollectionOwner('Forbidden: Only the owner can make this collection their watchlist') as RequestHandler,
+    markAsWatchlist as RequestHandler
+);
+router.delete(
+    '/:collectionId/watchlist',
+    requireAuth as RequestHandler,
+    requireCollectionOwner('Forbidden: Only the owner can change this collection') as RequestHandler,
+    unmarkAsWatchlist as RequestHandler
+);
 
 router.get(
     '/:collectionId',

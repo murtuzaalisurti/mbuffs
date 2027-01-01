@@ -26,6 +26,9 @@
 }
 
 :root {
+  /* The app is dark only. Without this, browsers draw native scrollbars and
+     form controls in their light style (white scrollbar tracks in dialogs). */
+  color-scheme: dark;
   --background: oklch(0.141 0.005 285.823);
   --foreground: oklch(98.511% 0.00011 271.152 / 0.875);
   --card: oklch(0.21 0.006 285.885);
@@ -431,6 +434,40 @@
 @layer base {
   * {
     @apply border-border;
+  }
+
+  /* Scrollbars inside the page are thin and stay hidden until the pointer is
+     over the scroll area, keyboard focus is inside it, or it is scrolling
+     (data-scrollbar-visible, set by lib/scrollbarReveal.ts). The page's own
+     scrollbar is left alone. */
+  :where(body *) {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  :where(body *):is(:hover, :has(:focus-visible), [data-scrollbar-visible]) {
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 55%, transparent) transparent;
+  }
+
+  /* Safari has no scrollbar-color, so style its WebKit scrollbar the same way */
+  @supports not (scrollbar-color: auto) {
+    :where(body *)::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    :where(body *)::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    :where(body *)::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      background: transparent;
+    }
+
+    :where(body *):is(:hover, :has(:focus-visible), [data-scrollbar-visible])::-webkit-scrollbar-thumb {
+      background: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+    }
   }
 
   body {

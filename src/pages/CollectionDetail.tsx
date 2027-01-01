@@ -1,9 +1,8 @@
 import { useParams, useNavigate, useNavigationType } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     fetchCollectionDetailsApi,
     fetchMovieDetailsApi,
-    searchMoviesApi,
     addMovieToCollectionApi,
     removeMovieFromCollectionApi,
     bulkItemActionApi,
@@ -12,19 +11,18 @@ import {
     removeCollaboratorApi,
     fetchTvDetailsApi,
     fetchRecommendationCollectionsApi,
-    fetchUserPreferencesApi
+    fetchUserPreferencesApi,
 } from '@/lib/api';
-import { CollectionDetails, MovieDetails, CollectionCollaborator, CollectionMovieEntry, AddCollaboratorInput, UpdateCollaboratorInput, SearchResults, AddMovieInput, AddMovieResponse, BulkOperationResponse, RecommendationCollectionsResponse, UserPreferences } from '@/lib/types';
+import { CollectionDetails, MovieDetails, CollectionCollaborator, CollectionMovieEntry, AddCollaboratorInput, UpdateCollaboratorInput, AddMovieInput, AddMovieResponse, BulkOperationResponse, RecommendationCollectionsResponse, WatchlistResponse, UserPreferences } from '@/lib/types';
 import { Navbar } from "@/components/Navbar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { MovieCard } from "@/components/MovieCard";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { getImageUrl } from "@/lib/api";
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/hooks/useAuth';
-import { Film, Trash2, UserPlus, Loader2, Check, UserMinus, Plus, Search as SearchIcon, MoreVertical, LogOut, LogIn, X, CheckSquare, Copy, FolderInput } from 'lucide-react';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Film, Trash2, UserPlus, Loader2, UserMinus, Plus, MoreVertical, MoreHorizontal, LogOut, LogIn, X, CheckSquare, Copy, FolderInput, Bookmark, BookmarkX } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger, DialogClose } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
@@ -35,12 +33,15 @@ import { z } from 'zod';
 import React, { useState, useMemo, Fragment, useRef, useCallback, useEffect } from 'react';
 import { toast } from "sonner";
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { useDebounce } from '@/hooks/use-debounce';
 import { useWatchedStatus } from '@/hooks/useWatchedStatus';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { BulkActionBar } from '@/components/collection/BulkActionBar';
 import { CollectionPickerDialog } from '@/components/collection/CollectionPickerDialog';
+import { WatchlistBadge } from '@/components/collection/WatchlistBadge';
+import { AddMediaDialog } from '@/components/collection/AddMediaDialog';
+import { useWatchlistMarking } from '@/hooks/useWatchlistMarking';
+import { refreshWatchedQueries } from '@/lib/watchedQueries';
 import { useWarmRecommendations } from '@/App';
 import { getPreferencesQueryKey } from '@/lib/recommendationQueries';
 import { StreamingFilter } from '@/components/StreamingFilter';
@@ -82,6 +83,7 @@ const CollectionDetail = () => {
     const [isSelectMode, setIsSelectMode] = useState(false);
     const [selectedMovieIds, setSelectedMovieIds] = useState<Set<string>>(new Set());
     const [pickerState, setPickerState] = useState<{ action: 'copy' | 'move'; movieIds: string[] } | null>(null);
+    const { mark: markWatchlist, unmark: unmarkWatchlist, pendingId: watchlistPendingId, confirmDialog: watchlistConfirmDialog } = useWatchlistMarking();
 
     const collectionQueryKey = ['collection', collectionId];
 
@@ -260,6 +262,9 @@ const CollectionDetail = () => {
             toast.success("Removed from collection.");
             queryClient.invalidateQueries({ queryKey: collectionQueryKey });
             queryClient.invalidateQueries({ queryKey: ['collections', 'movie-status', String(movieId)] });
+            if (collectionDetails?.collection.is_watchlist) {
+                queryClient.invalidateQueries({ queryKey: ['watchlist'] });
+            }
             void warmRecommendationsIfSource([changedCollectionId]);
         },
         onError: (error) => { toast.error(`Failed to remove: ${error.message}`); }
@@ -310,7 +315,14 @@ const CollectionDetail = () => {
             await queryClient.cancelQueries({ queryKey: collectionQueryKey });
             const previousDetails = queryClient.getQueryData<CollectionDetails>(collectionQueryKey);
             if (previousDetails) {
-                const affectedIds = new Set(variables.movieIds);
+                // Moves into the watchlist skip titles the user already watched, so those
+                // stay here; hiding them too would flash an emptier grid until the refetch.
+                const watchlistId = queryClient.getQueryData<WatchlistResponse>(['watchlist'])?.watchlist?.id;
+                const targetsWatchlist = variables.targetCollectionId === 'watchlist'
+                    || (!!watchlistId && variables.targetCollectionId === watchlistId);
+                const affectedIds = new Set(
+                    targetsWatchlist ? variables.movieIds.filter((id) => !watchedMap[id]) : variables.movieIds
+                );
                 queryClient.setQueryData<CollectionDetails>(collectionQueryKey, {
                     ...previousDetails,
                     movies: previousDetails.movies.filter((m) => !affectedIds.has(String(m.movie_id))),
@@ -325,6 +337,9 @@ const CollectionDetail = () => {
             if (variables.action !== 'remove' && data.skippedCount > 0) {
                 msg += ` · ${data.skippedCount} already there`;
             }
+            if (variables.action !== 'remove' && (data.skippedWatchedCount ?? 0) > 0) {
+                msg += ` · skipped ${data.skippedWatchedCount} already watched`;
+            }
             toast.success(msg);
 
             queryClient.invalidateQueries({ queryKey: collectionQueryKey });
@@ -332,11 +347,18 @@ const CollectionDetail = () => {
                 queryClient.invalidateQueries({ queryKey: ['collection', variables.targetCollectionId] });
             }
             queryClient.invalidateQueries({ queryKey: ['collections'] });
+            queryClient.invalidateQueries({ queryKey: ['watchlist'] });
             variables.movieIds.forEach((id) => {
                 queryClient.invalidateQueries({ queryKey: ['collections', 'movie-status', id] });
             });
 
-            void warmRecommendationsIfSource([variables.sourceCollectionId, variables.targetCollectionId]);
+            if (variables.targetCollectionId === 'watchlist') {
+                // Watchlist titles are excluded from recommendations
+                if (recommendationsEnabled) warmRecommendations();
+                void warmRecommendationsIfSource([variables.sourceCollectionId]);
+            } else {
+                void warmRecommendationsIfSource([variables.sourceCollectionId, variables.targetCollectionId]);
+            }
 
             setPickerState(null);
             exitSelectMode();
@@ -459,8 +481,16 @@ const CollectionDetail = () => {
             return { optimisticMovieId: movieIdString, didOptimisticUpdate: true };
         },
         onSuccess: (data, variables) => {
-            toast.success(`Added to collection.`);
+            if (data.removedFromWatched) {
+                refreshWatchedQueries(queryClient, String(variables.data.movieId));
+                toast.success('Added to watchlist and unmarked as watched');
+            } else {
+                toast.success(`Added to collection.`);
+            }
             queryClient.invalidateQueries({ queryKey: ['collections', 'movie-status', String(variables.data.movieId)] });
+            if (collectionDetails?.collection.is_watchlist) {
+                queryClient.invalidateQueries({ queryKey: ['watchlist'] });
+            }
             void warmRecommendationsIfSource([variables.collectionId]);
         },
         onError: (error, _variables, context) => {
@@ -593,6 +623,7 @@ const CollectionDetail = () => {
                                 Public
                             </span>
                         )}
+                        {collection.is_watchlist && <WatchlistBadge className="py-1" />}
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                             <Avatar className="h-6 w-6">
                                 <AvatarImage src={collection.owner_avatar ?? undefined} />
@@ -834,27 +865,60 @@ const CollectionDetail = () => {
                         </Tabs>
                         <div className="ml-auto flex shrink-0 items-center gap-2">
                             <StreamingFilter filter={streamingFilter} counts={streamingCounts} onChange={resetVisibleItems} />
-                            {isLoggedIn && !isSelectMode && filteredMedia.length > 0 && (
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-9 w-9 gap-1.5 px-0 has-[>svg]:px-0 sm:w-auto sm:px-3.5 sm:has-[>svg]:px-3.5"
-                                    aria-label="Select items"
-                                    onClick={() => setIsSelectMode(true)}
-                                >
-                                    <CheckSquare className="h-4 w-4" />
-                                    <span className="hidden sm:inline">Select</span>
-                                </Button>
-                            )}
-                            {canEdit && !isSelectMode && (
+                            {(() => {
+                                // Select, Add and the watchlist toggle share one menu to keep the toolbar quiet
+                                const canSelect = isLoggedIn && filteredMedia.length > 0;
+                                if (isSelectMode || !(canSelect || canEdit || isOwner)) return null;
+                                return (
+                                    // Non-modal, so opening the Add dialog from an item doesn't leave the page inert
+                                    <DropdownMenu modal={false}>
+                                        <DropdownMenuTrigger asChild>
+                                            <Button variant="outline" size="sm" className="h-9 w-9 px-0 has-[>svg]:px-0" aria-label="Collection options">
+                                                {watchlistPendingId === collection.id
+                                                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                                                    : <MoreHorizontal className="h-4 w-4" />}
+                                            </Button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent align="end" className="w-48">
+                                            {canEdit && (
+                                                <DropdownMenuItem className="cursor-pointer" onSelect={() => setIsAddMovieOpen(true)}>
+                                                    <Plus className="mr-2 h-4 w-4" />
+                                                    Add items
+                                                </DropdownMenuItem>
+                                            )}
+                                            {canSelect && (
+                                                <DropdownMenuItem className="cursor-pointer" onSelect={() => setIsSelectMode(true)}>
+                                                    <CheckSquare className="mr-2 h-4 w-4" />
+                                                    Select
+                                                </DropdownMenuItem>
+                                            )}
+                                            {isOwner && (canEdit || canSelect) && <DropdownMenuSeparator />}
+                                            {isOwner && (collection.is_watchlist ? (
+                                                <DropdownMenuItem
+                                                    className="cursor-pointer"
+                                                    disabled={watchlistPendingId !== null}
+                                                    onSelect={() => unmarkWatchlist(collection)}
+                                                >
+                                                    <BookmarkX className="mr-2 h-4 w-4" />
+                                                    Unmark watchlist
+                                                </DropdownMenuItem>
+                                            ) : (
+                                                <DropdownMenuItem
+                                                    className="cursor-pointer"
+                                                    disabled={watchlistPendingId !== null}
+                                                    onSelect={() => { void markWatchlist(collection); }}
+                                                >
+                                                    <Bookmark className="mr-2 h-4 w-4" />
+                                                    Mark as watchlist
+                                                </DropdownMenuItem>
+                                            ))}
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
+                                );
+                            })()}
+                            {canEdit && (
                                 <Dialog open={isAddMovieOpen} onOpenChange={setIsAddMovieOpen}>
-                                    <DialogTrigger asChild>
-                                        <Button size="sm" className="h-9 w-9 gap-1.5 px-0 has-[>svg]:px-0 sm:w-auto sm:px-3.5 sm:has-[>svg]:px-3.5" aria-label="Add to collection">
-                                            <Plus className="h-4 w-4" />
-                                            <span className="hidden sm:inline">Add</span>
-                                        </Button>
-                                    </DialogTrigger>
-                                    <AddMovieDialog
+                                    <AddMediaDialog
                                         existingMovieIds={movieIds.map((id) => String(id))}
                                         onAddMovie={(movieId, title, posterPath, mediaType) => addMovieMutation.mutateAsync({ collectionId: collectionId!, data: { movieId: movieId as unknown as number, title, posterPath, mediaType } })}
                                     />
@@ -998,6 +1062,8 @@ const CollectionDetail = () => {
                 />
             )}
 
+            {watchlistConfirmDialog}
+
             <CollectionPickerDialog
                 open={pickerState !== null}
                 onOpenChange={(open) => { if (!open) setPickerState(null); }}
@@ -1011,166 +1077,5 @@ const CollectionDetail = () => {
     );
 };
 
-
-// --- Add Movie Dialog Component ---
-interface AddMovieDialogProps {
-    existingMovieIds: string[];
-    onAddMovie: (movieId: string, title: string, posterPath: string | null, mediaType: 'movie' | 'tv') => Promise<unknown>;
-}
-
-const AddMovieDialog: React.FC<AddMovieDialogProps> = ({ existingMovieIds, onAddMovie }) => {
-    const [searchTerm, setSearchTerm] = useState("");
-    const debouncedSearchTerm = useDebounce(searchTerm, 500);
-    const [pendingMovieIds, setPendingMovieIds] = useState<Set<string>>(new Set());
-
-    const {
-        data: searchResultsData,
-        fetchNextPage,
-        hasNextPage,
-        isFetching,
-        isFetchingNextPage,
-        isLoading: isLoadingSearch,
-        isError: isSearchError,
-        error: searchError
-    } = useInfiniteQuery<SearchResults, Error>({
-        queryKey: ['movies', 'search', debouncedSearchTerm],
-        queryFn: ({ pageParam = 1 }) => searchMoviesApi(debouncedSearchTerm, pageParam as number),
-        getNextPageParam: (lastPage) => {
-            if (lastPage.page < lastPage.total_pages) { return lastPage.page + 1; }
-            return undefined;
-        },
-        enabled: !!debouncedSearchTerm,
-        initialPageParam: 1,
-    });
-
-    const handleAddClick = async (movieId: string, title: string, posterPath: string | null, mediaType: 'movie' | 'tv') => {
-        setPendingMovieIds((prev) => new Set(prev).add(movieId));
-        try {
-            await onAddMovie(movieId, title, posterPath, mediaType);
-        } finally {
-            setPendingMovieIds((prev) => {
-                const next = new Set(prev);
-                next.delete(movieId);
-                return next;
-            });
-        }
-    };
-
-    const movies = searchResultsData?.pages.flatMap(page => page.results) ?? [];
-
-    return (
-        <DialogContent className="w-[90%] sm:max-w-[550px]">
-            <DialogHeader>
-                <DialogTitle>Add to Collection</DialogTitle>
-                <DialogDescription>Search for movies and TV shows.</DialogDescription>
-            </DialogHeader>
-            
-            <div className="relative my-2">
-                <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input 
-                    type="text" 
-                    placeholder="Search..." 
-                    className="pl-9 pr-9" 
-                    value={searchTerm} 
-                    onChange={(e) => setSearchTerm(e.target.value)} 
-                />
-                {isFetching && !isFetchingNextPage ? (
-                    <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground" />
-                ) : searchTerm && (
-                    <button 
-                        type="button"
-                        onClick={() => setSearchTerm("")}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground hover:text-foreground"
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
-                            <line x1="18" y1="6" x2="6" y2="18"></line>
-                            <line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
-                    </button>
-                )}
-            </div>
-            
-            <div className="h-[350px] overflow-y-auto">
-                <div className="space-y-1 pr-2">
-                    {isLoadingSearch && debouncedSearchTerm && (
-                        <div className="text-center py-8">
-                            <Loader2 className="h-6 w-6 animate-spin mx-auto text-muted-foreground" />
-                        </div>
-                    )}
-                    {isSearchError && (
-                        <div className="text-destructive text-center py-8">Error: {searchError?.message}</div>
-                    )}
-                    {!debouncedSearchTerm && (
-                        <div className="text-muted-foreground text-center py-8">Start typing to search...</div>
-                    )}
-                    {debouncedSearchTerm && !isLoadingSearch && !isSearchError && movies.length === 0 && (
-                        <div className="text-muted-foreground text-center py-8">No results for "{debouncedSearchTerm}"</div>
-                    )}
-                    
-                    {movies.map((movie, i) => {
-                        const movieId = Object.keys(movie).includes('first_air_date') ? (String(movie.id) + 'tv') : String(movie.id);
-                        const alreadyAdded = existingMovieIds.includes(movieId);
-                        const isPendingForItem = pendingMovieIds.has(movieId);
-                        
-                        return (
-                            <div 
-                                key={movie.id + i} 
-                                className="flex items-center gap-3 p-2 rounded-lg hover:bg-muted/50 transition-colors overflow-hidden"
-                            >
-                                <img 
-                                    src={getImageUrl(movie.poster_path, 'w92')} 
-                                    alt={movie.name || movie.title} 
-                                    className="h-14 w-auto rounded-md aspect-[2/3] object-cover bg-muted shrink-0" 
-                                    onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }} 
-                                />
-                                <div className="flex-1 min-w-0 overflow-hidden">
-                                    <p className="font-medium truncate">{movie.name || movie.title}</p>
-                                    <p className="text-sm text-muted-foreground">
-                                        {(movie.first_air_date || movie.release_date)?.substring(0, 4)}
-                                    </p>
-                                </div>
-                                <Button 
-                                    size="icon" 
-                                    variant={alreadyAdded ? "secondary" : "default"} 
-                                    onClick={() => handleAddClick(movieId as string, movie.name || movie.title || '', movie.poster_path || null, movieId.endsWith('tv') ? 'tv' : 'movie')} 
-                                    disabled={alreadyAdded || isPendingForItem}
-                                    className="shrink-0 h-8 w-8"
-                                >
-                                    {alreadyAdded ? (
-                                        <Check className="h-4 w-4" />
-                                    ) : isPendingForItem ? (
-                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                    ) : (
-                                        <Plus className="h-4 w-4" />
-                                    )}
-                                </Button>
-                            </div>
-                        );
-                    })}
-                    
-                    {hasNextPage && (
-                        <div className="pt-2">
-                            <Button 
-                                variant="ghost" 
-                                className="w-full" 
-                                onClick={() => fetchNextPage()} 
-                                disabled={isFetchingNextPage}
-                            >
-                                {isFetchingNextPage ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null} 
-                                Load More
-                            </Button>
-                        </div>
-                    )}
-                </div>
-            </div>
-            
-            <DialogFooter>
-                <DialogClose asChild>
-                    <Button variant="secondary" className="border border-border/70">Done</Button>
-                </DialogClose>
-            </DialogFooter>
-        </DialogContent>
-    );
-};
 
 export default CollectionDetail;

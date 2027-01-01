@@ -443,6 +443,44 @@ export interface CollectionSummary {
   owner_avatar?: string | null; // Optional from join
   preview_movie_ids?: (number | string)[]; // Up to 4 movie IDs for preview collage
   user_permission?: 'owner' | 'edit' | 'view'; // User's permission on this collection
+  is_watchlist?: boolean; // true when the owner marked this collection as their watchlist
+}
+
+// The user's watchlist: either the hidden internal one or a marked collection
+export interface WatchlistRef {
+  id: string;
+  name: string;
+  isInternal: boolean;
+  isPublic: boolean;
+}
+
+// GET /api/collections/watchlist
+export interface WatchlistResponse {
+  watchlist: WatchlistRef | null;
+  items: { movie_id: string; added_at: string }[];
+}
+
+export interface CollectionMembershipEntry {
+  hasMedia: boolean;
+  addedByUserId: string | null;
+}
+
+export type CollectionMembershipMap = Record<string, CollectionMembershipEntry>;
+
+export interface WatchlistMembership extends CollectionMembershipEntry {
+  collectionId: string;
+}
+
+// GET /api/collections/membership/:mediaId (watchlist is null before the first add)
+export interface CollectionMembershipResponse {
+  membership: CollectionMembershipMap;
+  watchlist: WatchlistMembership | null;
+}
+
+// PUT /api/collections/:id/watchlist
+export interface MarkWatchlistResponse {
+  collection: CollectionSummary;
+  mergedCount: number;
 }
 
 // Movie entry within a collection (as returned by backend)
@@ -504,6 +542,7 @@ export interface AddMovieResponse {
     movie_id: number;
     added_at: string;
   }
+  removedFromWatched?: boolean; // the owner's Watched mark was cleared (add to their marked watchlist)
 }
 
 // Bulk copy/move/remove operation
@@ -518,6 +557,7 @@ export interface BulkOperationResponse {
   addedCount: number;
   skippedCount: number;
   removedCount: number;
+  skippedWatchedCount?: number; // only set when the target is the watchlist
 }
 
 // Input type for adding a collaborator

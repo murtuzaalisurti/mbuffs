@@ -7,7 +7,7 @@ import { getTasteProfile, setTasteProfileEnabled } from '../services/tasteProfil
 // Import to ensure Express Request extension is applied
 import '../middleware/authMiddleware.js';
 
-const WATCHED_COLLECTION_NAME = '__watched__';
+import { WATCHED_COLLECTION_NAME } from '../lib/systemCollections.js';
 
 /**
  * GET /api/user/stats?year=2026&tz=Asia/Kolkata

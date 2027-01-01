@@ -28,6 +28,8 @@ interface BulkActionBarProps {
   onClearSelection: () => void;
   onExit: () => void;
   onRequestAction: (action: 'copy' | 'move' | 'remove') => void;
+  /** Where removed items leave, for the confirmation. Defaults to "this collection". */
+  sourceLabel?: string;
 }
 
 export const BulkActionBar: React.FC<BulkActionBarProps> = ({
@@ -39,6 +41,7 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   onClearSelection,
   onExit,
   onRequestAction,
+  sourceLabel = 'this collection',
 }) => {
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
 
@@ -135,7 +138,7 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
               Remove {selectedCount} {selectedCount === 1 ? 'item' : 'items'}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              They'll be removed from this collection. This can't be undone.
+              They'll be removed from {sourceLabel}. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

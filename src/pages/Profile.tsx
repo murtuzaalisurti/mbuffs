@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { fetchUserCollectionsApi, updateUserPreferencesApi, fetchRecommendationCollectionsApi, setRecommendationCollectionsApi, fetchUserPreferencesApi, fetchWatchedItemsApi, fetchNotInterestedItemsApi, uploadAvatarApi, removeAvatarApi, fetchCurrentUserApi, deleteOwnAccountApi, fetchCountriesApi } from '@/lib/api';
+import { fetchUserCollectionsApi, updateUserPreferencesApi, fetchRecommendationCollectionsApi, setRecommendationCollectionsApi, fetchUserPreferencesApi, fetchWatchedItemsApi, fetchNotInterestedItemsApi, fetchWatchlistApi, uploadAvatarApi, removeAvatarApi, fetchCurrentUserApi, deleteOwnAccountApi, fetchCountriesApi } from '@/lib/api';
 import { UserCollectionsResponse, UpdateUserPreferencesInput, RecommendationCollectionsResponse, UserPreferences } from '@/lib/types';
 import { Navbar } from "@/components/Navbar";
 import { SecuritySettings } from '@/components/profile/SecuritySettings';
@@ -20,7 +20,7 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useAuth } from '@/hooks/useAuth';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { Mail, Calendar, FolderHeart, X, ChevronDown, Grid3X3, Eye, ThumbsDown, ArrowRight, Camera, Loader2, Trash2, SlidersHorizontal, Sparkles, TriangleAlert, Globe, UserRound, KeyRound, ListChecks, BarChart3, type LucideIcon } from 'lucide-react';
+import { Mail, Calendar, FolderHeart, X, ChevronDown, Grid3X3, Eye, ThumbsDown, Bookmark, ArrowRight, Camera, Loader2, Trash2, SlidersHorizontal, Sparkles, TriangleAlert, Globe, UserRound, KeyRound, ListChecks, BarChart3, type LucideIcon } from 'lucide-react';
 import { toast } from "sonner";
 import { Link, useSearchParams } from 'react-router-dom';
 import { cn } from '@/lib/utils';
@@ -106,7 +106,7 @@ const PROFILE_SECTIONS: ProfileSection[] = [
     { id: 'display', group: 'Preferences', label: 'Content & Display', title: 'Content & Display', description: 'Control which titles appear across the app and how it looks and moves.', icon: SlidersHorizontal },
     { id: 'region', group: 'Preferences', label: 'Region', title: 'Region', description: "Sets which country's theatrical releases and streaming providers you see on this device.", icon: Globe },
     { id: 'stats', group: 'Library', label: 'Your Stats', title: 'Your Stats', description: 'Your year in film: time spent watching, your era, favourite genres and people, and a recap you can share.', icon: BarChart3 },
-    { id: 'marked', group: 'Library', label: 'Marked Items', title: 'Marked Items', description: 'Review everything you have marked as watched or not interested.', icon: ListChecks },
+    { id: 'marked', group: 'Library', label: 'Marked Items', title: 'Marked Items', description: 'Review your watchlist and everything you have marked as watched or not interested.', icon: ListChecks },
     { id: 'delete', group: 'Danger zone', label: 'Delete Account', title: 'Delete Account', description: "Permanently delete your account and all of your data. This can't be undone.", icon: TriangleAlert },
 ];
 
@@ -217,6 +217,15 @@ const Profile = () => {
     } = useQuery({
         queryKey: WATCHED_ITEMS_QUERY_KEY,
         queryFn: fetchWatchedItemsApi,
+        enabled: !!user,
+    });
+
+    const {
+        data: watchlistData,
+        isLoading: isLoadingWatchlist,
+    } = useQuery({
+        queryKey: ['watchlist'],
+        queryFn: fetchWatchlistApi,
         enabled: !!user,
     });
 
@@ -527,6 +536,7 @@ const Profile = () => {
     const isLoading = isLoadingCollections || isLoadingRecommendationCollections || isLoadingPreferences;
     const watchedItemsCount = watchedItemsData?.items.length ?? 0;
     const notInterestedItemsCount = notInterestedItemsData?.items.length ?? 0;
+    const watchlistCount = watchlistData?.items.length ?? 0;
 
     const sectionContent: Record<ProfileSectionId, React.ReactNode> = {
         account: (
@@ -905,6 +915,19 @@ const Profile = () => {
         marked: (
             <Card>
                 <CardContent className="space-y-3">
+                    <Button asChild variant="outline" className="w-full h-11 justify-between">
+                        <Link to="/watchlist">
+                            <span className="inline-flex items-center gap-2">
+                                <Bookmark className="h-4 w-4" />
+                                Watchlist
+                            </span>
+                            <span className="inline-flex items-center gap-2 text-muted-foreground">
+                                {isLoadingWatchlist ? '...' : watchlistCount}
+                                <ArrowRight className="h-4 w-4" />
+                            </span>
+                        </Link>
+                    </Button>
+
                     <Button asChild variant="outline" className="w-full h-11 justify-between">
                         <Link to="/watched">
                             <span className="inline-flex items-center gap-2">
