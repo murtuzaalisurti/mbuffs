@@ -10,7 +10,7 @@ import { ACCOUNT_SUSPENDED_CODE, ACCOUNT_SUSPENDED_MESSAGE } from "../services/a
 import { sendPasswordResetEmail, sendVerificationEmail } from "./email.js";
 import { scheduleBackground } from "./waitUntilHelper.js";
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 const databaseUrl = process.env.DATABASE_URL;
 
