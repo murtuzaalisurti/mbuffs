@@ -28,8 +28,8 @@ import { fileURLToPath } from 'url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Load backend/.env first (where TMDB_API_KEY / DATABASE_URL live), then cwd .env as fallback.
-dotenv.config({ path: resolve(__dirname, '../.env') });
-dotenv.config();
+dotenv.config({ path: resolve(__dirname, '../.env'), quiet: true });
+dotenv.config({ quiet: true });
 
 // ============================================================================
 // CONFIGURATION

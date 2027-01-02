@@ -21,7 +21,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 dotenv.config({
-    path: './.env'
+    path: './.env',
+    quiet: true,
 });
 
 const port = process.env.PORT || 5001;

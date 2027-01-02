@@ -1,7 +1,7 @@
 import { neon, neonConfig } from '@neondatabase/serverless';
 import dotenv from 'dotenv';
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 // Set the WebSocket implementation (not strictly necessary for Node.js but good practice)
 // You might need to install 'ws': npm install ws

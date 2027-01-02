@@ -18,7 +18,7 @@ import dotenv from 'dotenv';
 
 const execFileAsync = promisify(execFile);
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 // ============================================================================
 // CONFIGURATION
